@@ -1101,6 +1101,7 @@ function planLoop(fit: boolean): void {
   loopProgress = 0;
   if (!r) loopOpen = false;
   mapCtrl.setRoute(r);
+  if (r && live) trimRouteToCar(live.lon, live.lat);
   syncLoopButton();
   if (!fit) {
     renderLoopStrip();
@@ -2142,6 +2143,9 @@ function onFix(pos: GeolocationPosition): void {
   // (decoupled from the algorithm's block-level visited check in recordPassed).
   if (search || demo || moving) appendTrailFix(lon, lat, Date.now());
 
+  // Immediately consume the planned optimal path as the arrow drives over it (no trailing white line behind the car).
+  trimRouteToCar(lon, lat);
+
   const newCurb = moving && heading !== null ? recordPassed(lon, lat, heading) : false;
   if (search) {
     search.lastFixMs = Date.now();
@@ -2444,6 +2448,16 @@ function pushTrail(): void {
     }
   }
   trailTimer = Number.isFinite(wakeAt) ? window.setTimeout(pushTrail, Math.max(200, wakeAt - now + 50)) : 0;
+}
+
+function trimRouteToCar(lon: number, lat: number): void {
+  if (!route || route.coordinates.length < 2) return;
+  let at = nearestOnLine(route.coordinates, lon, lat, loopProgress, loopProgress + 80);
+  if ((!at || at.d > 35) && loopProgress === 0) at = nearestOnLine(route.coordinates, lon, lat);
+  if (at && at.d <= 35 && at.i >= loopProgress) {
+    loopProgress = at.i;
+    mapCtrl.setRouteTrim(at.i, at.u);
+  }
 }
 
 /**

@@ -104,8 +104,8 @@ export const TRAIL_PALETTE: Record<TrailColor, Record<ResolvedTheme, { color: st
  * near-white asphalt; dark needs less, the hue glows on its own.
  */
 const TRAIL_ALPHA: Record<ResolvedTheme, { halo: number; body: number; sheen: number; glint: number }> = {
-  dark: { halo: 0.38, body: 0.42, sheen: 0.62, glint: 0.95 },
-  light: { halo: 0.26, body: 0.36, sheen: 0.9, glint: 1 },
+  dark: { halo: 0.44, body: 0.5, sheen: 0.68, glint: 1 },
+  light: { halo: 0.3, body: 0.44, sheen: 0.92, glint: 1 },
 };
 
 /** Trail layers, bottom to top; all read the `trail` source strictly BELOW all curbs. */
@@ -133,21 +133,21 @@ const TRAIL_FRAME_MS = 40;
  * layers, not a single curb pixel ever changes colour.
  */
 const BODY_PAD_PX: [number, number][] = [
-  [12, 0],
-  [14, -0.5],
-  [15, -1],
-  [16.5, -2],
-  [18, -3],
-  [20, -4],
+  [12, 2],
+  [14, 1],
+  [15, 0.5],
+  [16.5, 0],
+  [18, 0],
+  [20, 0],
 ];
-/** Soft halo bloom strictly contained behind the opaque curbs on the road bed. */
+/** Soft halo bloom strictly contained behind the wider opaque curbs on the road bed. */
 const HALO_PAD_PX: [number, number][] = [
-  [12, 1],
-  [14, 0.5],
-  [15, 0],
-  [16.5, -0.5],
-  [18, -1],
-  [20, -1.5],
+  [12, 3],
+  [14, 2],
+  [15, 1.5],
+  [16.5, 1],
+  [18, 1],
+  [20, 1],
 ];
 
 export interface TrailPoint {
@@ -319,6 +319,7 @@ export class MapController {
 
   private selectedId: number | null = null;
   private route: DetailedCruisingRoute | null = null;
+  private routeTrim: { i: number; u: number } | null = null;
   /** Tilted driving view: fewer, calmer duration labels toward the horizon. */
   private calmLabels = false;
   private walk: { lon: number; lat: number; meters: number; minutes: number } | null = null;
@@ -328,8 +329,8 @@ export class MapController {
   /** Feature index by blockface id, for cheap per-curb diffs. */
   private featureIdx = new Map<number, number>();
   /** The driven trail's hue and finish (see TrailColor, TrailEffect). */
-  private trailColor: TrailColor = 'blue';
-  private trailEffect: TrailEffect = 'shimmer';
+  private trailColor: TrailColor = 'violet';
+  private trailEffect: TrailEffect = 'flow';
   /** Trail animation: rAF handle (0 = stopped) and when the last frame was painted. */
   private trailRaf = 0;
   private trailLastPaint = 0;
@@ -626,17 +627,17 @@ export class MapController {
       'line-width': ['interpolate', ['linear'], ['zoom'], 12, 0.8, 15, 1.4, 17, 2.4],
       'line-opacity': t === 'dark' ? 0.55 : 0.7,
     });
-    // Mapped, but not for you: a calm, thin brick red, premixed over the road colour at full
+    // Mapped, but not for you: a calm, brick red, premixed over the road colour at full
     // opacity (1.0) so zero trail colour can ever bleed through from underneath.
     curbLine('curbs-muted', ['==', ['get', 'k'], 0], {
-      'line-color': mixHex(BASE[t].roadMinor, UNAVAILABLE[t], t === 'dark' ? 0.62 : 0.58),
-      'line-width': ['interpolate', ['linear'], ['zoom'], 12, 0.5, 15, 1, 17, 1.8, 19, 2.5],
+      'line-color': mixHex(BASE[t].roadMinor, UNAVAILABLE[t], t === 'dark' ? 0.65 : 0.6),
+      'line-width': ['interpolate', ['linear'], ['zoom'], 12, 0.8, 15, 1.5, 17, 2.6, 19, 3.6],
       'line-opacity': 1,
     });
     curbLine('curbs-paid', ['==', ['get', 'k'], 3], {
       'line-color': PAID[t],
       'line-dasharray': [2, 1.5],
-      'line-width': ['interpolate', ['linear'], ['zoom'], 12, 0.8, 15, 1.6, 17, 2.6, 19, 3.6],
+      'line-width': ['interpolate', ['linear'], ['zoom'], 12, 1, 15, 2.1, 17, 3.4, 19, 4.6],
       'line-opacity': ['case', ['==', ['get', 'w'], 1], 1, 0.35],
     });
     // Every curb on the ramp sits ABOVE the trail at full opacity inside the walk radius:
@@ -749,7 +750,7 @@ export class MapController {
     this.pushCurbs();
     this.setSelected(this.selectedId);
     this.drawWalk();
-    this.setRoute(this.route);
+    this.renderRoute();
     if (this.gps) this.drawAccuracy();
     this.syncTrailAnim();
   }
@@ -767,12 +768,12 @@ export class MapController {
    */
   private bedWidth(pad?: [number, number][], scale = 1): ExpressionSpecification {
     const floor: [number, number][] = [
-      [12, 4],
-      [14, 6],
-      [15, 7],
-      [16.5, 8],
-      [18, 8],
-      [20, 8],
+      [12, 6],
+      [14, 8],
+      [15, 9],
+      [16.5, 11],
+      [18, 12],
+      [20, 12],
     ];
     const stops = floor.flatMap(([z, min]) => {
       let e: ExpressionSpecification = ['*', ['get', 'rw'], PX_PER_M_Z0 * 2 ** z];
@@ -846,8 +847,8 @@ export class MapController {
     });
     layer('visited-sheen', {
       'line-color': color('visited-sheen'),
-      'line-width': this.bedWidth(undefined, 0.32),
-      'line-blur': 1.2,
+      'line-width': this.bedWidth(undefined, 0.4),
+      'line-blur': 1.3,
       'line-opacity': lv.sheen,
     });
     (['a', 'b', 'c'] as const).forEach((k, i) =>
@@ -855,7 +856,7 @@ export class MapController {
         `visited-glint-${k}`,
         {
           'line-color': color(`visited-glint-${k}`),
-          'line-width': this.bedWidth(undefined, 0.42),
+          'line-width': this.bedWidth(undefined, 0.54),
           'line-dasharray': GLINT_DASH[k],
           'line-blur': 1.4,
           'line-opacity': lv.glint[i],
@@ -1009,8 +1010,8 @@ export class MapController {
       c,
     ];
     const stopsAt: [number, ExpressionSpecification][] = exp
-      ? [[12, bySp(0.8, 1.4, 2)], [14.5, bySp(1.4, 2.8, 4.4)], [16.5, bySp(2.2, 4.2, 6.4)], [19, bySp(3.4, 6, 9)]]
-      : [[12, byX(0.8, 1.3 * k, 1.7 * k)], [14.5, byX(1.4, 2.5 * k, 3.1 * k)], [16.5, byX(2.3, 3.8 * k, 4.6 * k)], [19, byX(3.4, 5.6 * k, 6.6 * k)]];
+      ? [[12, bySp(1.1, 1.9, 2.7)], [14.5, bySp(2.0, 3.8, 5.8)], [16.5, bySp(3.0, 5.5, 8.2)], [19, bySp(4.6, 8.0, 11.6)]]
+      : [[12, byX(1.1, 1.7 * k, 2.3 * k)], [14.5, byX(2.0, 3.4 * k, 4.3 * k)], [16.5, byX(3.2, 5.2 * k, 6.4 * k)], [19, byX(4.8, 7.6 * k, 9.0 * k)]];
     const width = ['interpolate', ['linear'], ['zoom'], ...stopsAt.flat()] as unknown as ExpressionSpecification;
     // Full opacity inside the walk radius so zero trail glow can bleed through from underneath.
     const opacity: ExpressionSpecification = ['case', ['==', ['get', 'w'], 1], 1, 0.3];
@@ -1327,33 +1328,74 @@ export class MapController {
 
   public setRoute(route: DetailedCruisingRoute | null): void {
     this.route = route;
+    this.routeTrim = null;
+    this.renderRoute();
+  }
+
+  /** Erase the driven portion of the planned optimal path right behind the moving arrow. */
+  public setRouteTrim(i: number, u: number): void {
+    if (!this.route) return;
+    if (this.routeTrim && this.routeTrim.i === i && Math.abs(this.routeTrim.u - u) < 0.015) return;
+    this.routeTrim = { i, u: Math.max(0, Math.min(1, u)) };
+    this.renderRoute();
+  }
+
+  private renderRoute(): void {
     if (!this.ready) return;
     const empty: GeoJSON.FeatureCollection = { type: 'FeatureCollection', features: [] };
     const src = this.map.getSource('route') as GeoJSONSource | undefined;
     const marks = this.map.getSource('route-marks') as GeoJSONSource | undefined;
+    const route = this.route;
     if (!route || route.coordinates.length < 2) {
       src?.setData(empty);
       marks?.setData(empty);
       return;
     }
     const phases = route.phases.length ? route.phases : [{ startMin: 0, coordinates: route.coordinates }];
+    const trim = this.routeTrim;
+    const lines: GeoJSON.Feature[] = [];
+    const markFeats: GeoJSON.Feature[] = [];
+
+    let offset = 0;
+    for (let idx = 0; idx < phases.length; idx++) {
+      const p = phases[idx];
+      const len = p.coordinates.length;
+      const endIdx = offset + len - 1;
+      let coords: [number, number][] | null = p.coordinates;
+
+      if (trim) {
+        if (trim.i >= endIdx) {
+          coords = null;
+        } else if (trim.i >= offset) {
+          const li = trim.i - offset;
+          const a = p.coordinates[li];
+          const b = p.coordinates[li + 1];
+          const head: [number, number] = [a[0] + (b[0] - a[0]) * trim.u, a[1] + (b[1] - a[1]) * trim.u];
+          coords = [head, ...p.coordinates.slice(li + 1)];
+        }
+      }
+
+      if (coords && coords.length >= 2) {
+        lines.push({
+          type: 'Feature',
+          properties: { ph: Math.min(2, idx) },
+          geometry: { type: 'LineString', coordinates: coords },
+        });
+        if (idx > 0 && (!trim || trim.i < offset)) {
+          markFeats.push({
+            type: 'Feature',
+            properties: { text: `${p.startMin} min` },
+            geometry: { type: 'Point', coordinates: p.coordinates[0] },
+          });
+        }
+      }
+      offset = endIdx;
+    }
+
     // Later phases first, so where the loop re-sweeps an early street the bold first pass wins.
-    const lines: GeoJSON.Feature[] = phases
-      .map((p, i) => ({
-        type: 'Feature' as const,
-        properties: { ph: Math.min(2, i) },
-        geometry: { type: 'LineString' as const, coordinates: p.coordinates },
-      }))
-      .reverse();
+    lines.reverse();
     src?.setData({ type: 'FeatureCollection', features: lines });
-    marks?.setData({
-      type: 'FeatureCollection',
-      features: phases.slice(1).map((p) => ({
-        type: 'Feature',
-        properties: { text: `${p.startMin} min` },
-        geometry: { type: 'Point', coordinates: p.coordinates[0] },
-      })),
-    });
+    marks?.setData({ type: 'FeatureCollection', features: markFeats });
   }
 
   // ---------------------------------------------------------------- camera

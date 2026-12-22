@@ -28,8 +28,8 @@ export const DEFAULT_SETTINGS: UserSettings = {
   scaleMode: 'days',
   scaleDays: 14,
   scaleWeekends: 2,
-  trailColor: 'blue',
-  trailEffect: 'shimmer',
+  trailColor: 'violet',
+  trailEffect: 'flow',
   trailFadeMin: 10,
 };
 
