@@ -1,4 +1,4 @@
-import type { Destination, ParkedRecord, SavedPlace, SearchSession, UserSettings } from './types';
+import type { Destination, ParkedRecord, SavedPlace, SearchSession, UserSettings, VisitedStyle } from './types';
 
 const KEYS = {
   settings: 'curbsf_settings_v1',
@@ -28,8 +28,12 @@ export const DEFAULT_SETTINGS: UserSettings = {
   scaleMode: 'days',
   scaleDays: 14,
   scaleWeekends: 2,
+  visitedStyle: 'wash',
+  trailFadeMin: 10,
 };
 
+export const VISITED_STYLES: readonly VisitedStyle[] = ['wash', 'fade', 'hatch'];
+export const TRAIL_FADE_OPTIONS: readonly UserSettings['trailFadeMin'][] = [0, 5, 10, 15];
 export const SCALE_DAY_OPTIONS = [7, 10, 14, 21] as const;
 export const SCALE_WEEKEND_OPTIONS = [1, 2, 3, 4] as const;
 
@@ -59,6 +63,8 @@ export function loadSettings(): UserSettings {
   if (s.scaleMode !== 'days' && s.scaleMode !== 'weekends') s.scaleMode = DEFAULT_SETTINGS.scaleMode;
   if (!(SCALE_DAY_OPTIONS as readonly number[]).includes(s.scaleDays)) s.scaleDays = DEFAULT_SETTINGS.scaleDays;
   if (!(SCALE_WEEKEND_OPTIONS as readonly number[]).includes(s.scaleWeekends)) s.scaleWeekends = DEFAULT_SETTINGS.scaleWeekends;
+  if (!VISITED_STYLES.includes(s.visitedStyle)) s.visitedStyle = DEFAULT_SETTINGS.visitedStyle;
+  if (!TRAIL_FADE_OPTIONS.includes(s.trailFadeMin)) s.trailFadeMin = DEFAULT_SETTINGS.trailFadeMin;
   return s;
 }
 

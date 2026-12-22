@@ -10,7 +10,7 @@ import {
   getSfDateParts,
   haversineMeters,
 } from './parkingEngine';
-import { MapController } from './mapController';
+import { MapController, TRAIL_HOLD, trailOpacityFactor } from './mapController';
 import { SfGeocoder, type SearchSuggestion } from './geocoder';
 import { CruisingRouter, type CruisingTurnStep, type DemoEdgeInfo, type DetailedCruisingRoute, type TurnIntent } from './cruisingRouter';
 import {
@@ -33,6 +33,8 @@ import {
   SCALE_DAY_OPTIONS,
   SCALE_WEEKEND_OPTIONS,
   upsertSavedPlace,
+  TRAIL_FADE_OPTIONS,
+  VISITED_STYLES,
 } from './storage';
 import {
   NO_DATA,
@@ -53,7 +55,7 @@ import {
 } from './ramp';
 import { agoRelative, durationHtml, durationShort, exactDate, inRelative, toLocalInputValue, untilPhrase } from './time';
 import { describeCurbRules } from './rules';
-import type { Destination, EvalResult, ParkedRecord, ParkingDataset, RawBlockface, SavedPlace, SearchSession, UserSettings } from './types';
+import type { Destination, EvalResult, ParkedRecord, ParkingDataset, RawBlockface, SavedPlace, SearchSession, UserSettings, VisitedStyle } from './types';
 
 // ------------------------------------------------------------------ icons
 const svg = (d: string, size = 18, extra = '') =>
@@ -166,8 +168,8 @@ const DRIVE_ZOOM = 16.5;
 const DRIVE_PITCH = 45;
 const MOVING_MS = 1.5; // m/s; below this the GPS course is noise (red light, double-parked)
 const SNAP_ROAD_M = 16; // strict single-road snap radius (avoids bleeding onto parallel alleys)
-const SEEN_DIM_MS = 10 * 60_000; // curbs dim this long after you pass; turnover makes them worth a look again
-const VISITED_KEEP_MS = 20 * 60_000;
+const TRAIL_TICK_MS = 15_000; // repaint cadence while some of the trail is actually fading
+const VISITED_KEEP_MS = 20 * 60_000; // outside a search, passed curbs are forgotten after this (≥ longest trail fade)
 
 /** Per-blockface longitudinal progress during the current drive, preventing intersection corner false-positives. */
 const curbProgress = new Map<number, { minT: number; maxT: number; lastAt: number }>();
@@ -428,6 +430,17 @@ function scalePhrase(): string {
  * `absolute` ignores the target (your parked car is measured from now).
  */
 let gaugeArgs: [number | 'muted' | 'paid' | 'nodata' | null, boolean] = [null, false];
+
+/** The driven-block looks under trial, as named in Settings and the Demo dock. */
+const VISITED_LOOK: Record<VisitedStyle, { label: string; sub: string; aria: string }> = {
+  wash: { label: 'Wash', sub: 'Trail over the driven road', aria: 'both curbs keep their colour, a translucent trail covers the road between them' },
+  fade: { label: 'Fade', sub: 'Driven curbs sink back', aria: 'both curbs drop to thin, faint, greyed lines' },
+  hatch: { label: 'Hatch', sub: 'Driven road hatched', aria: 'both curbs keep their colour, the road between them is hatched' },
+};
+
+/** Driven streets only exist on a drive: a live search, or the demo car. */
+const checkedKeyWanted = () => !!search || !!demo;
+
 function renderGauge(marker: number | 'muted' | 'paid' | 'nodata' | null = null, absolute = false): void {
   gaugeArgs = [marker, absolute];
   const t = theme();
@@ -436,8 +449,9 @@ function renderGauge(marker: number | 'muted' | 'paid' | 'nodata' | null = null,
   const showPaid = (!target && settings.avoidMeters) || marker === 'paid';
   // Grey only gets a key when you tap a grey curb: then it says plainly that we have no data.
   const showNoData = marker === 'nodata';
-  // Only a live search checks curbs off, so only then does the key explain the hollow curbs.
-  const showChecked = !!search;
+  // Only a drive checks curbs off, so only then does the key explain the driven look.
+  const showChecked = checkedKeyWanted();
+  const look = settings.visitedStyle;
   const keys = 1 + Number(showPaid) + Number(showNoData);
   const barPx = Math.max(150, (gaugeEl.clientWidth || 340) - keys * 38 - (showChecked ? 58 : 0) - 14);
   const ticks = rampTicks(scale, settings, nowMs(), target ? targetShort() : '', barPx);
@@ -450,7 +464,7 @@ function renderGauge(marker: number | 'muted' | 'paid' | 'nodata' | null = null,
       <span class="gk ${marker === 'muted' ? 'on' : ''}"><i class="gk-unavail"></i>${target ? 'short' : 'no'}</span>
       ${showPaid ? `<span class="gk ${marker === 'paid' ? 'on' : ''}"><i class="gk-paid"></i>paid</span>` : ''}
       ${showNoData ? `<span class="gk on"><i class="gk-nodata"></i>no data</span>` : ''}
-      ${showChecked ? `<span class="gk"><i class="gk-checked"></i>checked</span>` : ''}
+      ${showChecked ? `<span class="gk"><i class="gk-checked gk-${look}"></i>checked</span>` : ''}
     </div>
     <div class="gauge-scale ${markerHtml ? 'has-marker' : ''}">
       <div class="gauge-bar" style="background:${rampCssGradient(t, rampStart(scale))}"></div>
@@ -462,14 +476,32 @@ function renderGauge(marker: number | 'muted' | 'paid' | 'nodata' | null = null,
     (target
       ? `Colour key: red falls short of ${untilLabel()}, then orange just makes it, to green with ${scalePhrase()} or more`
       : `Colour key: red no parking, then orange for an hour, to green for ${scalePhrase()} or more`) +
-      (showChecked ? '. Hollow outlines, same colours: curbs already checked on this drive' : '')
+      (showChecked ? `. Streets already driven: ${VISITED_LOOK[look].aria}` : '')
   );
 }
 
-/** Add or drop the "checked" key when a search starts or ends, without a full re-render. */
+/** Add or drop the "checked" key when a search or demo starts or ends, without a full re-render. */
 function syncCheckedKey(): void {
   if (!gaugeEl.firstElementChild) return; // gauge hidden in this view
-  if (!!gaugeEl.querySelector('.gk-checked') !== !!search) renderGauge(...gaugeArgs);
+  if (!!gaugeEl.querySelector('.gk-checked') !== checkedKeyWanted()) renderGauge(...gaugeArgs);
+}
+
+/** Switch how driven streets look: instant on the map, saved, and mirrored in the key and controls. */
+function setVisitedLook(style: VisitedStyle): void {
+  if (style === settings.visitedStyle) return;
+  settings.visitedStyle = style;
+  saveSettings(settings);
+  mapCtrl.setVisitedStyle(style);
+  if (gaugeEl.firstElementChild) renderGauge(...gaugeArgs);
+  if (demo) renderDemoPill();
+}
+
+/** Wash | Fade | Hatch as a segmented radio group; `attrs` gives each button the data attribute its handler reads. */
+function visitedLookSeg(cls: string, attrs: (s: VisitedStyle) => string): string {
+  return `<span class="${cls}" role="radiogroup" aria-label="Visited street look">${VISITED_STYLES.map((s) => {
+    const on = settings.visitedStyle === s;
+    return `<button ${attrs(s)} class="${on ? 'on' : ''}" role="radio" aria-checked="${on}">${VISITED_LOOK[s].label}</button>`;
+  }).join('')}</span>`;
 }
 
 // ------------------------------------------------------------------ sheet rendering
@@ -1168,7 +1200,7 @@ function setCooldown(min: UserSettings['recheckCooldownMin']): void {
   if (settings.recheckCooldownMin === min) return;
   settings.recheckCooldownMin = min;
   saveSettings(settings);
-  pushSeen();
+  // Router only: the trail on the map follows Trail fade, not the recheck cooldown.
   if (route) planLoop(false);
 }
 
@@ -1754,6 +1786,17 @@ function openSettings(): void {
                </div>
                <div class="setting"><span class="setting-text"><span class="setting-label">Demo drive</span><span class="setting-sub">Pick any starting street, steer turns or reverse, and control speed</span></span>
                  <button class="btn btn-soft" id="s-demo" style="height:34px;padding:0 14px;border-radius:999px;flex:none">${demo ? 'Stop demo' : 'Start demo'}</button>
+               </div>
+               <div class="setting"><span class="setting-text"><span class="setting-label">Visited look</span><span class="setting-sub">${VISITED_LOOK[settings.visitedStyle].sub}</span></span>
+                 ${visitedLookSeg('segmented', (s) => `data-visited-opt="${s}"`)}
+               </div>
+               <div class="setting"><span class="setting-text"><span class="setting-label">Trail fade</span><span class="setting-sub">${
+                 settings.trailFadeMin === 0 ? 'Stays full strength until you reset' : `Holds steady, then fades out toward ${settings.trailFadeMin} min`
+               }</span></span>
+                 <span class="segmented" role="radiogroup" aria-label="Trail fade">${TRAIL_FADE_OPTIONS.map((n) => {
+                   const on = settings.trailFadeMin === n;
+                   return `<button data-trail-fade="${n}" class="${on ? 'on' : ''}" role="radio" aria-checked="${on}" aria-label="${n === 0 ? 'Off' : `${n} minutes`}">${n === 0 ? 'Off' : `${n}m`}</button>`;
+                 }).join('')}</span>
                </div>`
              : ''
          }
@@ -1816,6 +1859,25 @@ function openSettings(): void {
           settings.minSpacesFilter = Number(b.dataset.minsp);
           saveSettings(settings);
           refresh();
+          openSettings();
+        })
+      );
+      root.querySelectorAll<HTMLButtonElement>('[data-visited-opt]').forEach((b) =>
+        b.addEventListener('click', () => {
+          setVisitedLook(b.dataset.visitedOpt as VisitedStyle);
+          openSettings();
+        })
+      );
+      // Display only, applied on the spot: the trail re-paints at its new strength, and the
+      // fade timer re-arms (or stops, for Off).
+      root.querySelectorAll<HTMLButtonElement>('[data-trail-fade]').forEach((b) =>
+        b.addEventListener('click', () => {
+          const n = Number(b.dataset.trailFade) as UserSettings['trailFadeMin'];
+          if (n !== settings.trailFadeMin) {
+            settings.trailFadeMin = n;
+            saveSettings(settings);
+            pushSeen();
+          }
           openSettings();
         })
       );
@@ -2191,9 +2253,7 @@ function recordPassed(lon: number, lat: number, heading: number): boolean {
   const matched = byCnn.get(bestCnn)!;
   let added = false;
   for (const c of matched) {
-    // Two-way street: only check off passenger-side (right-hand) curb; one-way: check both sides
-    if (c.bf.ow === 0 && c.sideOfCar < 0) continue;
-
+    // Driving down a street lets you scan BOTH sides with your eyes, so check off both L & R curbs.
     let prog = curbProgress.get(c.bf.id);
     // Reset stale progress if car left and returned > 90s later
     if (!prog || now - prog.lastAt > 90_000) {
@@ -2213,6 +2273,16 @@ function recordPassed(lon: number, lat: number, heading: number): boolean {
     if (!sessionVisitedBfMs.has(c.bf.id)) added = true;
     sessionVisitedBfMs.set(c.bf.id, now);
   }
+  // If one side of this CNN crossed the progress threshold, ensure the opposite curb of the same block
+  // is also marked visited (even if the car rode slightly closer to one curb).
+  if (matched.some((c) => sessionVisitedBfMs.has(c.bf.id))) {
+    for (const bf of dataset.blockfaces) {
+      if (bf.cnn === bestCnn && !sessionVisitedBfMs.has(bf.id)) {
+        sessionVisitedBfMs.set(bf.id, now);
+        added = true;
+      }
+    }
+  }
   if (added) pushSeen();
   return added;
 }
@@ -2230,24 +2300,34 @@ function pruneVisited(): void {
   if (dropped) pushSeen();
 }
 
+/** The trail's fade window (Settings → Trail fade); Infinity = Off, full strength until Reset / End. */
+const trailFadeMs = () => (settings.trailFadeMin === 0 ? Infinity : settings.trailFadeMin * 60_000);
+
 let seenTimer = 0;
+/**
+ * Paint the driven trail: every passed curb at its late-fade strength (trailOpacityFactor).
+ * Display only: the router keeps skipping checked curbs for recheckCooldownMin, whatever the
+ * trail shows. The timer only runs while a curb is mid-fade: it sleeps through each curb's
+ * hold, ticks every 15 s through the tail, and stops once the trail is gone or with fade Off.
+ */
 function pushSeen(): void {
   const now = Date.now();
-  const ids: number[] = [];
-  let next = Infinity;
-  // In a search, checked curbs stay hollow for the recheck cooldown (for good with Never).
-  const dim = search ? cooldownSec() * 1000 : SEEN_DIM_MS;
+  const fadeMs = trailFadeMs();
+  const trail = new Map<number, number>();
+  let wakeAt = Infinity;
   for (const [id, at] of sessionVisitedBfMs) {
-    if (now - at < dim) {
-      ids.push(id);
-      next = Math.min(next, at + dim);
+    const f = trailOpacityFactor(now - at, fadeMs);
+    if (f <= 0) continue; // faded out: the curb reads as fresh again
+    trail.set(id, f);
+    if (Number.isFinite(fadeMs)) {
+      const holdEnd = at + TRAIL_HOLD * fadeMs;
+      wakeAt = Math.min(wakeAt, now < holdEnd ? holdEnd : now + TRAIL_TICK_MS, at + fadeMs);
     }
   }
-  mapCtrl.setSeen(ids);
+  mapCtrl.setSeen(trail);
   syncCheckedKey();
-  // Brighten them again when turnover makes them worth another look.
   clearTimeout(seenTimer);
-  if (next < Infinity) seenTimer = window.setTimeout(pushSeen, next - now + 50);
+  seenTimer = Number.isFinite(wakeAt) ? window.setTimeout(pushSeen, Math.max(200, wakeAt - now + 50)) : 0;
 }
 
 /**
@@ -2282,6 +2362,7 @@ function maybeReplan(newCurb = false): void {
 
 // ---- Interactive Demo Driver (choose start, steer next turn / reverse, speed up & down)
 function renderDemoPill(): void {
+  syncCheckedKey();
   if (!demo) {
     demoPill.classList.add('hidden');
     demoPill.innerHTML = '';
@@ -2319,6 +2400,10 @@ function renderDemoPill(): void {
         <button class="demo-btn spd" data-demo="faster" aria-label="Faster" ${demo.speedIdx >= DEMO_SPEEDS_MPH.length - 1 ? 'disabled' : ''}>+</button>
       </div>
       <button class="demo-btn icon" data-demo="stop" aria-label="Exit demo drive">${I.close}</button>
+    </div>
+    <div class="demo-row demo-look">
+      <span class="demo-tag">Visited</span>
+      ${visitedLookSeg('demo-seg', (s) => `data-demo="look" data-look="${s}"`)}
     </div>`;
   layoutSheet();
 }
@@ -2823,6 +2908,7 @@ async function init(): Promise<void> {
       moveTimer = window.setTimeout(() => view === 'home' && render(), 200);
     },
   });
+  mapCtrl.setVisitedStyle(settings.visitedStyle);
 
   measureSafe();
   applyTheme();
@@ -2837,6 +2923,7 @@ async function init(): Promise<void> {
   // Allow tapping any street on the map to place the Demo car when picking a starting position
   mapCtrl.map.on('click', (e) => {
     if (!demo?.pickingStart) return;
+    if (e.originalEvent?.target !== mapCtrl.map.getCanvas()) return;
     placeDemoCarAt(e.lngLat.lng, e.lngLat.lat, !demo.edge);
   });
 
@@ -2869,6 +2956,8 @@ async function init(): Promise<void> {
       renderDemoPill();
     } else if (act === 'back') {
       reverseDemoCar();
+    } else if (act === 'look') {
+      setVisitedLook(b.dataset.look as VisitedStyle);
     } else if (act === 'stop') {
       if (search) endSearch('Demo drive ended');
       else stopDemoDrive(true);

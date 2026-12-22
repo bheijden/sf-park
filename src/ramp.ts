@@ -128,7 +128,8 @@ export const UNAVAILABLE: Record<ResolvedTheme, string> = {
 };
 
 // Curbs already checked on a drive get no colour of their own: they keep their place on the
-// ramp and are drawn hollow (see 'curbs-seen' in mapController.ts), so time is never hidden.
+// ramp, and the Visited look (Wash / Fade / Hatch, see 'curbs-seen' and the 'visited-*' road-bed
+// layers in mapController.ts) marks them, so time is never hidden.
 
 /** No SFMTA data, a median, a park road: thin neutral grey, because we don't know. */
 export const NO_DATA: Record<ResolvedTheme, string> = {

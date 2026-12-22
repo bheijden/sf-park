@@ -465,9 +465,10 @@ export class CruisingRouter {
       let freshSpaces = 0;
       const bfsHit: { id: number; weight: number; spaces: number; walkMin: number; fresh: number }[] = [];
 
-      // Passenger side (rightBf) = 1.0x; Opposite side (leftBf) = 0.88x on one-way, 0.16x on two-way
+      // Driving a street lets you visually scan both sides (especially on residential SF streets):
+      // passenger side = 1.0x; opposite side = 0.88x on one-way, 0.70x on two-way (so both sides count as checked!)
       const rightSideWeight = 1.0;
-      const leftSideWeight = edge.ow === 0 ? 0.16 : 0.88;
+      const leftSideWeight = edge.ow === 0 ? 0.7 : 0.88;
 
       const sides: [RawBlockface | null, number][] = [
         [edge.rightBf, rightSideWeight],

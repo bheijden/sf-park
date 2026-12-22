@@ -145,7 +145,23 @@ export interface UserSettings {
   scaleDays: number;
   /** Weekends to survive for full green in 'weekends' mode (1–4); ends the Monday 8 AM after */
   scaleWeekends: number;
+  /** How a block you already drove is drawn (Settings → Experimental, and live in the Demo dock) */
+  visitedStyle: VisitedStyle;
+  /**
+   * How long the driven-street trail stays on the map, in minutes. It holds full strength
+   * for the first ~half, then eases out toward the end (see trailOpacityFactor). 0 = Off: the
+   * trail stays full strength until Reset / End. Display only; the router uses recheckCooldownMin.
+   */
+  trailFadeMin: 0 | 5 | 10 | 15;
 }
+
+/**
+ * Driven-block looks, under trial:
+ *   wash   both curbs keep their colour; the road bed between them is lit (dark) / shaded (light)
+ *   fade   both curbs step far back (thin, faint, desaturated) so unchecked streets pop
+ *   hatch  both curbs keep their colour; the road bed between them is hatched at 45°
+ */
+export type VisitedStyle = 'wash' | 'fade' | 'hatch';
 
 /** A live parking search: the cruising loop re-plans from the car and skips curbs it already checked. */
 export interface SearchSession {

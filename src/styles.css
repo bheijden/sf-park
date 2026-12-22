@@ -32,6 +32,12 @@
   --unavail: oklch(0.66 0.085 20);
   --nodata: #b9bec2;
   --paid: #9c9384;
+  /* Driven road, as on the map. --trail-wash mirrors TRAIL_WASH, --road-minor BASE.roadMinor,
+     --bed-* the hatch tile (all in mapController.ts). */
+  --road-minor: #f9f9f8;
+  --trail-wash: rgba(27, 31, 34, 0.2);
+  --bed-hatch: #ececeb;
+  --bed-stripe: #8a8c8d;
   --ramp: linear-gradient(
     90deg,
     oklch(0.7 0.15 34),
@@ -62,6 +68,10 @@
   --unavail: oklch(0.5 0.085 22);
   --nodata: #4a5157;
   --paid: #8c8577;
+  --road-minor: #1f2428;
+  --trail-wash: rgba(237, 239, 236, 0.3);
+  --bed-hatch: #34383c;
+  --bed-stripe: #9fa2a2;
   --ramp: linear-gradient(
     90deg,
     oklch(0.64 0.15 36),
@@ -353,6 +363,10 @@ p {
 .toast {
   pointer-events: none;
 }
+button {
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
 .demo-dock {
   display: flex;
   flex-direction: column;
@@ -447,6 +461,31 @@ p {
 }
 .demo-turn svg {
   color: currentColor;
+}
+/* Visited look, switchable mid-drive: same streets, three treatments, one tap apart. */
+.demo-look .demo-tag {
+  color: var(--ink-2);
+}
+.demo-seg {
+  flex: 1;
+  max-width: 260px;
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 999px;
+  background: var(--fill-2);
+}
+.demo-seg button {
+  flex: 1;
+  height: 32px;
+  border-radius: 999px;
+  color: var(--ink-2);
+  font-size: 13px;
+  font-weight: 600;
+}
+.demo-seg button.on {
+  background: var(--ink);
+  color: var(--on-ink);
 }
 .ls-demo {
   display: inline-flex;
@@ -626,15 +665,31 @@ p {
 .gk-paid {
   background: repeating-linear-gradient(90deg, var(--paid) 0 5px, transparent 5px 8px);
 }
-/* Checked this drive: like the map, the ramp kept but hollowed out (a 1.5 px outline around an
-   empty middle). Only shown during a search. */
+/* Checked this drive, in the active Visited look. Only shown on a drive (search or demo).
+   Wash: a 3 px ramp curb on each side of a 4 px road, with the translucent trail (6 px) over
+   the road and the inner pixel of each curb, as on the map. Hatch: the hatched bed between two
+   ramp curbs. Fade: a thin, faint, greyed ramp. Negative margins keep the key row's height. */
 .gk i.gk-checked {
-  box-sizing: border-box;
-  padding: 1.5px;
+  height: 10px;
+  margin: -2px 0;
+  border-radius: 2px;
+}
+.gk i.gk-wash {
+  background:
+    linear-gradient(var(--trail-wash), var(--trail-wash)) center / 100% 6px no-repeat,
+    linear-gradient(var(--road-minor), var(--road-minor)) center / 100% 4px no-repeat,
+    var(--ramp);
+}
+.gk i.gk-hatch {
+  background: repeating-linear-gradient(-45deg, var(--bed-stripe) 0 1.3px, var(--bed-hatch) 1.3px 3.6px) center / 100% 6px no-repeat,
+    var(--ramp);
+}
+.gk i.gk-fade {
+  height: 3px;
+  margin: 1.5px 0;
   background: var(--ramp);
-  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
-  -webkit-mask-composite: xor;
-  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+  opacity: 0.42;
+  filter: saturate(0.5);
 }
 .gk.on {
   color: var(--ink);
