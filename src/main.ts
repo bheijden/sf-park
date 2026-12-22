@@ -10,7 +10,7 @@ import {
   getSfDateParts,
   haversineMeters,
 } from './parkingEngine';
-import { MapController, TRAIL_HOLD, TRAIL_PALETTE, trailOpacityFactor, type TrailPoint } from './mapController';
+import { MapController, TRAIL_HOLD, trailOpacityFactor, type TrailPoint } from './mapController';
 import { SfGeocoder, type SearchSuggestion } from './geocoder';
 import { CruisingRouter, type CruisingTurnStep, type DemoEdgeInfo, type DetailedCruisingRoute, type TurnIntent } from './cruisingRouter';
 import {
@@ -33,8 +33,6 @@ import {
   SCALE_DAY_OPTIONS,
   SCALE_WEEKEND_OPTIONS,
   upsertSavedPlace,
-  TRAIL_COLORS,
-  TRAIL_EFFECTS,
   TRAIL_FADE_OPTIONS,
 } from './storage';
 import {
@@ -56,7 +54,7 @@ import {
 } from './ramp';
 import { agoRelative, durationHtml, durationShort, exactDate, inRelative, toLocalInputValue, untilPhrase } from './time';
 import { describeCurbRules } from './rules';
-import type { Destination, EvalResult, ParkedRecord, ParkingDataset, RawBlockface, SavedPlace, SearchSession, TrailColor, TrailEffect, UserSettings } from './types';
+import type { Destination, EvalResult, ParkedRecord, ParkingDataset, RawBlockface, SavedPlace, SearchSession, UserSettings } from './types';
 
 // ------------------------------------------------------------------ icons
 const svg = (d: string, size = 18, extra = '') =>
@@ -258,16 +256,7 @@ function applyTheme(): void {
   const t = theme();
   document.documentElement.dataset.theme = t;
   document.querySelector('meta[name="theme-color"]')?.setAttribute('content', t === 'dark' ? '#1A1D20' : '#F4F5F3');
-  syncTrailCss();
   mapCtrl?.setTheme(t);
-}
-
-/** Mirror the trail's hue to CSS (--trail-swatch, --trail-sheen) so the key and controls match the map. */
-function syncTrailCss(): void {
-  const p = TRAIL_PALETTE[settings.trailColor][theme()];
-  const root = document.documentElement.style;
-  root.setProperty('--trail-swatch', p.color);
-  root.setProperty('--trail-sheen', p.sheen);
 }
 
 /** Where the ramp value of a curb sits: absolute stay, or buffer beyond the target. */
@@ -454,14 +443,6 @@ function scalePhrase(): string {
  */
 let gaugeArgs: [number | 'muted' | 'paid' | 'nodata' | null, boolean] = [null, false];
 
-/** The driven trail's hues and finishes, as named in Settings and the Demo dock. */
-const TRAIL_COLOR_LABEL: Record<TrailColor, string> = { blue: 'Blue', violet: 'Violet', magenta: 'Magenta', cyan: 'Cyan' };
-const TRAIL_EFFECT_LOOK: Record<TrailEffect, { label: string; sub: string }> = {
-  glow: { label: 'Glow', sub: 'Steady shine, no motion' },
-  shimmer: { label: 'Shimmer', sub: 'A slow, breathing sheen' },
-  flow: { label: 'Flow', sub: 'Glints glide along driven streets' },
-};
-
 /** Driven streets only exist on a drive: a live search, or the demo car. */
 const checkedKeyWanted = () => !!search || !!demo;
 
@@ -487,7 +468,7 @@ function renderGauge(marker: number | 'muted' | 'paid' | 'nodata' | null = null,
       <span class="gk ${marker === 'muted' ? 'on' : ''}"><i class="gk-unavail"></i>${target ? 'short' : 'no'}</span>
       ${showPaid ? `<span class="gk ${marker === 'paid' ? 'on' : ''}"><i class="gk-paid"></i>paid</span>` : ''}
       ${showNoData ? `<span class="gk on"><i class="gk-nodata"></i>no data</span>` : ''}
-      ${showChecked ? `<span class="gk"><i class="gk-checked fx-${settings.trailEffect}"></i>checked</span>` : ''}
+      ${showChecked ? `<span class="gk"><i class="gk-checked"></i>checked</span>` : ''}
     </div>
     <div class="gauge-scale ${markerHtml ? 'has-marker' : ''}">
       <div class="gauge-bar" style="background:${rampCssGradient(t, rampStart(scale))}"></div>
@@ -499,7 +480,7 @@ function renderGauge(marker: number | 'muted' | 'paid' | 'nodata' | null = null,
     (target
       ? `Colour key: red falls short of ${untilLabel()}, then orange just makes it, to green with ${scalePhrase()} or more`
       : `Colour key: red no parking, then orange for an hour, to green for ${scalePhrase()} or more`) +
-      (showChecked ? `. Streets already driven: a ${TRAIL_COLOR_LABEL[settings.trailColor].toLowerCase()} trail over the road, curbs keep their colour` : '')
+      (showChecked ? '. Streets already driven: a shimmering purple trail over the road' : '')
   );
 }
 
@@ -507,38 +488,6 @@ function renderGauge(marker: number | 'muted' | 'paid' | 'nodata' | null = null,
 function syncCheckedKey(): void {
   if (!gaugeEl.firstElementChild) return; // gauge hidden in this view
   if (!!gaugeEl.querySelector('.gk-checked') !== checkedKeyWanted()) renderGauge(...gaugeArgs);
-}
-
-/** Restyle the driven trail: instant on the map, saved, and mirrored in the key and controls. */
-function setTrail(color: TrailColor, effect: TrailEffect): void {
-  if (color === settings.trailColor && effect === settings.trailEffect) return;
-  settings.trailColor = color;
-  settings.trailEffect = effect;
-  saveSettings(settings);
-  syncTrailCss();
-  mapCtrl.setTrailStyle(color, effect);
-  if (gaugeEl.firstElementChild) renderGauge(...gaugeArgs);
-  if (demo) renderDemoPill();
-}
-
-/**
- * The four trail hues as glossy swatch radios. Each carries both themes' colours (--cl, --cd) so
- * CSS picks the one the map draws, even if the theme flips while the dock is open.
- */
-function trailColorDots(cls: string, attrs: (c: TrailColor) => string): string {
-  return `<span class="${cls}" role="radiogroup" aria-label="Trail color">${TRAIL_COLORS.map((c) => {
-    const on = settings.trailColor === c;
-    const p = TRAIL_PALETTE[c];
-    return `<button ${attrs(c)} class="trail-dot${on ? ' on' : ''}" role="radio" aria-checked="${on}" aria-label="${TRAIL_COLOR_LABEL[c]} trail" style="--cl:${p.light.color};--cd:${p.dark.color};--sl:${p.light.sheen};--sd:${p.dark.sheen}"></button>`;
-  }).join('')}</span>`;
-}
-
-/** Glow | Shimmer | Flow as a segmented radio group; `attrs` gives each button the data attribute its handler reads. */
-function trailEffectSeg(cls: string, attrs: (e: TrailEffect) => string): string {
-  return `<span class="${cls}" role="radiogroup" aria-label="Trail style">${TRAIL_EFFECTS.map((e) => {
-    const on = settings.trailEffect === e;
-    return `<button ${attrs(e)} class="${on ? 'on' : ''}" role="radio" aria-checked="${on}">${TRAIL_EFFECT_LOOK[e].label}</button>`;
-  }).join('')}</span>`;
 }
 
 // ------------------------------------------------------------------ sheet rendering
@@ -1837,12 +1786,6 @@ function openSettings(): void {
                <div class="setting"><span class="setting-text"><span class="setting-label">Demo drive</span><span class="setting-sub">Pick any starting street, steer turns or reverse, and control speed</span></span>
                  <button class="btn btn-soft" id="s-demo" style="height:34px;padding:0 14px;border-radius:999px;flex:none">${demo ? 'Stop demo' : 'Start demo'}</button>
                </div>
-               <div class="setting"><span class="setting-text"><span class="setting-label">Trail color</span><span class="setting-sub">Driven streets, over curbs that keep their colour</span></span>
-                 ${trailColorDots('trail-dots', (c) => `data-trail-color="${c}"`)}
-               </div>
-               <div class="setting"><span class="setting-text"><span class="setting-label">Trail style</span><span class="setting-sub">${TRAIL_EFFECT_LOOK[settings.trailEffect].sub}</span></span>
-                 ${trailEffectSeg('segmented', (e) => `data-trail-effect="${e}"`)}
-               </div>
                <div class="setting"><span class="setting-text"><span class="setting-label">Trail fade</span><span class="setting-sub">${
                  settings.trailFadeMin === 0 ? 'Stays full strength until you reset' : `Holds steady, then fades out toward ${settings.trailFadeMin} min`
                }</span></span>
@@ -1912,18 +1855,6 @@ function openSettings(): void {
           settings.minSpacesFilter = Number(b.dataset.minsp);
           saveSettings(settings);
           refresh();
-          openSettings();
-        })
-      );
-      root.querySelectorAll<HTMLButtonElement>('[data-trail-color]').forEach((b) =>
-        b.addEventListener('click', () => {
-          setTrail(b.dataset.trailColor as TrailColor, settings.trailEffect);
-          openSettings();
-        })
-      );
-      root.querySelectorAll<HTMLButtonElement>('[data-trail-effect]').forEach((b) =>
-        b.addEventListener('click', () => {
-          setTrail(settings.trailColor, b.dataset.trailEffect as TrailEffect);
           openSettings();
         })
       );
@@ -2554,10 +2485,6 @@ function renderDemoPill(): void {
         <button class="demo-btn spd" data-demo="faster" aria-label="Faster" ${demo.speedIdx >= DEMO_SPEEDS_MPH.length - 1 ? 'disabled' : ''}>+</button>
       </div>
       <button class="demo-btn icon" data-demo="stop" aria-label="Exit demo drive">${I.close}</button>
-    </div>
-    <div class="demo-row demo-trail">
-      ${trailColorDots('trail-dots', (c) => `data-demo="color" data-color="${c}"`)}
-      ${trailEffectSeg('demo-seg', (e) => `data-demo="effect" data-effect="${e}"`)}
     </div>`;
   layoutSheet();
 }
@@ -3070,7 +2997,6 @@ async function init(): Promise<void> {
       moveTimer = window.setTimeout(() => view === 'home' && render(), 200);
     },
   });
-  mapCtrl.setTrailStyle(settings.trailColor, settings.trailEffect);
 
   measureSafe();
   applyTheme();
@@ -3118,10 +3044,6 @@ async function init(): Promise<void> {
       renderDemoPill();
     } else if (act === 'back') {
       reverseDemoCar();
-    } else if (act === 'color') {
-      setTrail(b.dataset.color as TrailColor, settings.trailEffect);
-    } else if (act === 'effect') {
-      setTrail(settings.trailColor, b.dataset.effect as TrailEffect);
     } else if (act === 'stop') {
       if (search) endSearch('Demo drive ended');
       else stopDemoDrive(true);

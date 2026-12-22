@@ -33,11 +33,10 @@
   --unavail: oklch(0.66 0.085 20);
   --nodata: #b9bec2;
   --paid: #9c9384;
-  /* Driven road, as on the map. --road-minor mirrors BASE.roadMinor; --trail-swatch / --trail-sheen
-     the chosen TRAIL_PALETTE hue (mapController.ts), set live on <html> by main.ts syncTrailCss. */
+  /* Driven road, as on the map. --road-minor mirrors BASE.roadMinor; purple trail matches TRAIL_HUE. */
   --road-minor: #f9f9f8;
-  --trail-swatch: #2563eb;
-  --trail-sheen: #bfdbfe;
+  --trail-swatch: #7c3aed;
+  --trail-sheen: #ddd6fe;
   --ramp: linear-gradient(
     90deg,
     oklch(0.7 0.15 34),
@@ -69,6 +68,8 @@
   --nodata: #4a5157;
   --paid: #8c8577;
   --road-minor: #1f2428;
+  --trail-swatch: #a855f7;
+  --trail-sheen: #f3e8ff;
   --ramp: linear-gradient(
     90deg,
     oklch(0.64 0.15 36),
@@ -459,81 +460,6 @@ button {
 .demo-turn svg {
   color: currentColor;
 }
-/* Trail, switchable mid-drive: colour dots on the left, finish on the right, one tap apart. */
-.demo-trail {
-  gap: 6px;
-}
-.demo-seg {
-  flex: 1;
-  max-width: 230px;
-  display: inline-flex;
-  gap: 2px;
-  padding: 2px;
-  border-radius: 999px;
-  background: var(--fill-2);
-}
-.demo-seg button {
-  flex: 1;
-  min-width: 0;
-  height: 32px;
-  padding: 0 4px;
-  border-radius: 999px;
-  color: var(--ink-2);
-  font-size: 13px;
-  font-weight: 600;
-}
-.demo-seg button.on {
-  background: var(--ink);
-  color: var(--on-ink);
-}
-/* Trail colour swatches: a glossy jewel dot (hue + a specular highlight) inside a 32 px target.
-   The selected one gets a paper gap and a ring in its own hue. */
-.trail-dots {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-}
-.trail-dot {
-  --c: var(--cl);
-  --s: var(--sl);
-  position: relative;
-  width: 32px;
-  height: 32px;
-  border-radius: 50%;
-  background: none;
-}
-[data-theme='dark'] .trail-dot {
-  --c: var(--cd);
-  --s: var(--sd);
-}
-.trail-dot::before {
-  content: '';
-  position: absolute;
-  inset: 6px;
-  border-radius: 50%;
-  background:
-    radial-gradient(circle at 34% 30%, var(--s) 0 16%, transparent 52%),
-    linear-gradient(160deg, color-mix(in srgb, var(--c) 82%, #fff) 0%, var(--c) 55%, color-mix(in srgb, var(--c) 78%, #000) 100%);
-  box-shadow: 0 0 6px -1px color-mix(in srgb, var(--c) 70%, transparent);
-  transition: transform 0.15s;
-}
-.trail-dot.on::before {
-  box-shadow: 0 0 0 2px var(--paper), 0 0 0 4px var(--c), 0 0 10px 1px color-mix(in srgb, var(--c) 55%, transparent);
-}
-.trail-dot:active::before {
-  transform: scale(0.9);
-}
-.setting .trail-dots {
-  gap: 4px;
-}
-.setting .trail-dot {
-  width: 36px;
-  height: 36px;
-}
-.setting .trail-dot::before {
-  inset: 7px;
-}
 .ls-demo {
   display: inline-flex;
   align-items: center;
@@ -730,24 +656,14 @@ button {
     var(--ramp) right / 190% 100% no-repeat;
   box-shadow: 0 0 6px -1px color-mix(in srgb, var(--trail-swatch) 70%, transparent);
 }
-/* The key moves the way the map does: Shimmer breathes its sheen, Flow sends a glint across. */
+/* The key breathes gently, matching the shimmering purple trail on the map. */
 .gk i.gk-checked::after {
   content: '';
   position: absolute;
-  inset: 3px 0;
-  opacity: 0;
-  background: linear-gradient(90deg, transparent, var(--trail-sheen), transparent) center / 100% 100% no-repeat;
-}
-.gk i.gk-checked.fx-shimmer::after {
   inset: 3.5px 0;
+  opacity: 0;
   background: var(--trail-sheen);
   animation: gk-breathe 2.8s ease-in-out infinite;
-}
-.gk i.gk-checked.fx-flow::after {
-  background-size: 9px 100%;
-  background-position: -9px 50%;
-  opacity: 1;
-  animation: gk-glide 1.5s linear infinite;
 }
 @keyframes gk-breathe {
   0%,
@@ -756,11 +672,6 @@ button {
   }
   50% {
     opacity: 0.85;
-  }
-}
-@keyframes gk-glide {
-  to {
-    background-position: 31px 50%;
   }
 }
 @media (prefers-reduced-motion: reduce) {

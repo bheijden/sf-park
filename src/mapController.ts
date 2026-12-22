@@ -6,7 +6,7 @@ import maplibregl, {
   type StyleSpecification,
 } from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
-import type { EvalResult, ParkedRecord, ParkingDataset, RawBlockface, TrailColor, TrailEffect } from './types';
+import type { EvalResult, ParkedRecord, ParkingDataset, RawBlockface } from './types';
 import type { DetailedCruisingRoute } from './cruisingRouter';
 import { NO_DATA, PAID, UNAVAILABLE, curbRole, rampMapStops, rampX, type RampScale, type ResolvedTheme } from './ramp';
 import { durationShort } from './time';
@@ -83,47 +83,26 @@ const PX_PER_M_Z0 = 512 / (40075016.686 * COS_SF);
 /** A block with one mapped curb gets a band this wide (m) centred on that curb. */
 const LONE_CURB_BED_M = 4;
 /**
- * The driven trail's hues. The curb ramp runs red → orange → yellow → green and holds no blue,
- * violet, magenta or cyan, so a cool jewel tone on the road bed can never be read as parking time,
- * where a grey one sinks into the asphalt. `color` tints the halo and the glaze; `sheen` is the
- * glossy highlight down the middle and the travelling glints. Dark uses the bright, luminous end
- * of each hue (it lifts off #1F2428); light uses the deep end with a pale-but-tinted sheen, so the
- * highlight reads as gloss on a coloured ribbon, never as a white gap splitting it in two.
- * Mirrored live to CSS as --trail-swatch / --trail-sheen (main.ts syncTrailCss).
+ * The driven trail: a shimmering purple ribbon over the driven roadbed (never collides with the
+ * red → orange → yellow → green curb ramp). Dark lifts off #1F2428; light uses deep violet with
+ * a pale lavender sheen. Mirrors --trail-swatch / --trail-sheen in styles.css.
  */
-export const TRAIL_PALETTE: Record<TrailColor, Record<ResolvedTheme, { color: string; sheen: string }>> = {
-  blue: { dark: { color: '#38BDF8', sheen: '#E0F7FF' }, light: { color: '#2563EB', sheen: '#BFDBFE' } },
-  violet: { dark: { color: '#A855F7', sheen: '#F3E8FF' }, light: { color: '#7C3AED', sheen: '#DDD6FE' } },
-  magenta: { dark: { color: '#F43F8E', sheen: '#FFE4F1' }, light: { color: '#DB2777', sheen: '#FBCFE8' } },
-  cyan: { dark: { color: '#22D3EE', sheen: '#ECFEFF' }, light: { color: '#0891B2', sheen: '#A5F3FC' } },
+const TRAIL_HUE: Record<ResolvedTheme, { color: string; sheen: string }> = {
+  dark: { color: '#A855F7', sheen: '#F3E8FF' },
+  light: { color: '#7C3AED', sheen: '#DDD6FE' },
 };
 
 /**
- * Base strength of each trail layer (multiplied by the animation's amplitude and, through the
- * colour's alpha, by the trail factor `f`). Light needs a firmer glaze for the hue to carry on
- * near-white asphalt; dark needs less, the hue glows on its own.
+ * Base strength of each trail layer (multiplied by the shimmer breath and, through the colour's
+ * alpha, by the per-segment late-fade factor `f`).
  */
-const TRAIL_ALPHA: Record<ResolvedTheme, { halo: number; body: number; sheen: number; glint: number }> = {
-  dark: { halo: 0.44, body: 0.5, sheen: 0.68, glint: 1 },
-  light: { halo: 0.3, body: 0.44, sheen: 0.92, glint: 1 },
+const TRAIL_ALPHA: Record<ResolvedTheme, { halo: number; body: number; sheen: number }> = {
+  dark: { halo: 0.44, body: 0.5, sheen: 0.68 },
+  light: { halo: 0.3, body: 0.44, sheen: 0.92 },
 };
 
-/** Trail layers, bottom to top; all read the `trail` source strictly BELOW all curbs. */
-const TRAIL_LAYERS = ['visited-halo', 'visited-body', 'visited-sheen', 'visited-glint-a', 'visited-glint-b', 'visited-glint-c'] as const;
-/**
- * Flow glints: one dash per 9 line-widths, the same pattern shifted by a third of a period on
- * each layer. Cross-fading a → b → c in turn moves the light along the street (a three-phase
- * chaser: two phases alone would only flicker back and forth, with no direction).
- */
-const GLINT_DASH: Record<'a' | 'b' | 'c', number[]> = {
-  a: [2, 7],
-  b: [0, 3, 2, 4],
-  c: [0, 6, 2, 1],
-};
-/** Animation timing: shimmer breathes once per period; flow moves the glints one dash period. */
+/** Shimmer breathes calmly once per period at ~24 fps to keep GPU work light. */
 const SHIMMER_MS = 2800;
-const FLOW_MS = 1500;
-/** ~24 fps is plenty for a soft gleam, and halves the GPU work of a 60 Hz loop. */
 const TRAIL_FRAME_MS = 40;
 
 /**
@@ -328,10 +307,7 @@ export class MapController {
   private seen = new Map<number, number>(); // bfId -> freshness (0.22..1.0)
   /** Feature index by blockface id, for cheap per-curb diffs. */
   private featureIdx = new Map<number, number>();
-  /** The driven trail's hue and finish (see TrailColor, TrailEffect). */
-  private trailColor: TrailColor = 'violet';
-  private trailEffect: TrailEffect = 'flow';
-  /** Trail animation: rAF handle (0 = stopped) and when the last frame was painted. */
+  /** Trail shimmer animation: rAF handle (0 = stopped) and when the last frame was painted. */
   private trailRaf = 0;
   private trailLastPaint = 0;
   private readonly reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -800,104 +776,61 @@ export class MapController {
   }
 
   /**
-   * Each trail layer's colour: halo and body in the hue, sheen in the sheen tint. Glints are the
-   * brightest thing on the trail: on dark the sheen already is near-white; on light it sits too
-   * close to the pale glaze, so it's pushed halfway to white to flash clearly as it passes.
-   */
-  private trailLayerColor(id: (typeof TRAIL_LAYERS)[number], color: TrailColor): ExpressionSpecification {
-    const pal = TRAIL_PALETTE[color][this.theme];
-    if (id === 'visited-halo' || id === 'visited-body') return this.trailRgba(pal.color);
-    if (id === 'visited-sheen' || this.theme === 'dark') return this.trailRgba(pal.sheen);
-    return this.trailRgba(mixHex(pal.sheen, '#FFFFFF', 0.55));
-  }
-
-  /**
-   * The driven trail, strictly BELOW all curbs (above the basemap roadbed) so curbs keep 100% of
-   * their exact colour:
-   *   halo   soft inner bloom on the road asphalt behind the opaque curbs
-   *   body   the coloured glass glaze filling the road lane between the two curbs
-   *   sheen  a narrow, softened highlight down the middle: the gloss that makes it read as shiny
-   *   glint  a / b / c, Flow only: short bright dashes, cross-faded in turn so light travels
+   * The driven trail, layered cleanly ON TOP of the wider curbs (and below selection + planned
+   * loop) so turns stay unbroken while the wider outer curb edges remain clearly visible:
+   *   halo   tight soft violet bloom around the trail
+   *   body   luminous purple glass glaze along the driven roadbed
+   *   sheen  a narrow, breathing lavender highlight down the centre (Shimmer)
    */
   private addTrailLayers(below: string | undefined): void {
-    const color = (id: (typeof TRAIL_LAYERS)[number]) => this.trailLayerColor(id, this.trailColor);
+    const pal = TRAIL_HUE[this.theme];
     const lv = this.trailLevels(null);
     const instant = { duration: 0, delay: 0 };
-    const layer = (id: string, paint: Record<string, unknown>, visible = true, cap: 'butt' | 'round' = 'butt') =>
+    const layer = (id: string, paint: Record<string, unknown>) =>
       this.map.addLayer(
         {
           id,
           type: 'line',
           source: 'trail',
-          layout: { 'line-cap': cap, 'line-join': 'round', visibility: visible ? 'visible' : 'none' },
+          layout: { 'line-cap': 'butt', 'line-join': 'round' },
           // Animated values are set ~24×/s: no 300 ms default transition smearing them.
           paint: { ...paint, 'line-opacity-transition': instant, 'line-blur-transition': instant },
         } as LayerSpecification,
         below
       );
     layer('visited-halo', {
-      'line-color': color('visited-halo'),
+      'line-color': this.trailRgba(pal.color),
       'line-width': this.bedWidth(HALO_PAD_PX),
       'line-blur': lv.haloBlur,
       'line-opacity': lv.halo,
     });
     layer('visited-body', {
-      'line-color': color('visited-body'),
+      'line-color': this.trailRgba(pal.color),
       'line-width': this.bedWidth(BODY_PAD_PX),
       'line-opacity': lv.body,
     });
     layer('visited-sheen', {
-      'line-color': color('visited-sheen'),
+      'line-color': this.trailRgba(pal.sheen),
       'line-width': this.bedWidth(undefined, 0.38),
       'line-blur': 1.2,
       'line-opacity': lv.sheen,
     });
-    (['a', 'b', 'c'] as const).forEach((k, i) =>
-      layer(
-        `visited-glint-${k}`,
-        {
-          'line-color': color(`visited-glint-${k}`),
-          'line-width': this.bedWidth(undefined, 0.5),
-          'line-dasharray': GLINT_DASH[k],
-          'line-blur': 1.3,
-          'line-opacity': lv.glint[i],
-        },
-        this.trailEffect === 'flow'
-      )
-    );
     this.trailPainted.clear();
   }
 
   /**
-   * Layer strengths for the active finish at time `now` (ms), or its resting look for `null`
-   * (Glow, Reduce Motion, a hidden page). All are multiplied by `f` through the colour's alpha.
-   *   shimmer  w = ½ − ½·cos(2π·t / 2.8 s), a calm 0 → 1 → 0 breath. The sheen swells
-   *            0.35 → 1.2× its base, the halo 0.55 → 1.3× with its blur 3.5 → 6.5 px.
-   *   flow     φ = t / 1.5 s. Glint k (0, 1, 2) is lit by ((1 + cos 2π(φ − k/3)) / 2)³: each peaks
-   *            in turn, a third of a period apart, and the cube keeps one clearly brightest at a
-   *            time, so light slides 3 line-widths forward per step, one dash period per 1.5 s.
-   *            The steady sheen dims to half, so the moving light is what catches the eye.
+   * Shimmer levels at time `now` (ms), or its resting look for `null` (Reduce Motion, hidden tab).
+   * Calm 2.8 s breath: w = ½ − ½·cos(2π·t / 2.8 s) swells the specular sheen and halo softly.
    */
-  private trailLevels(now: number | null): { halo: number; haloBlur: number; body: number; sheen: number; glint: [number, number, number] } {
+  private trailLevels(now: number | null): { halo: number; haloBlur: number; body: number; sheen: number } {
     const A = TRAIL_ALPHA[this.theme];
-    const e = this.trailEffect;
-    if (e === 'shimmer') {
-      const w = now === null ? 0.6 : 0.5 - 0.5 * Math.cos((2 * Math.PI * now) / SHIMMER_MS);
-      return {
-        halo: Math.min(1, A.halo * (0.5 + 0.65 * w)),
-        haloBlur: 2 + 2.2 * w,
-        body: A.body,
-        sheen: Math.min(1, A.sheen * (0.35 + 0.85 * w)),
-        glint: [0, 0, 0],
-      };
-    }
-    if (e === 'flow') {
-      // At rest (Reduce Motion, hidden) one set of glints stays lit, so Flow still reads as Flow.
-      const phi = now === null ? 0 : now / FLOW_MS;
-      const g = (k: number) => A.glint * ((1 + Math.cos(2 * Math.PI * (phi - k / 3))) / 2) ** 3;
-      return { halo: A.halo * 0.75, haloBlur: 2.8, body: A.body, sheen: A.sheen * 0.5, glint: [g(0), g(1), g(2)] };
-    }
-    return { halo: A.halo * 0.85, haloBlur: 3, body: A.body, sheen: A.sheen, glint: [0, 0, 0] };
+    const w = now === null ? 0.6 : 0.5 - 0.5 * Math.cos((2 * Math.PI * now) / SHIMMER_MS);
+    return {
+      halo: Math.min(1, A.halo * (0.5 + 0.65 * w)),
+      haloBlur: 2 + 2.2 * w,
+      body: A.body,
+      sheen: Math.min(1, A.sheen * (0.35 + 0.85 * w)),
+    };
   }
 
   /** Last value set per `layer|property`, so a frame only touches what moved. */
@@ -917,20 +850,15 @@ export class MapController {
     set('visited-halo', 'line-blur', lv.haloBlur);
     set('visited-body', 'line-opacity', lv.body);
     set('visited-sheen', 'line-opacity', lv.sheen);
-    set('visited-glint-a', 'line-opacity', lv.glint[0]);
-    set('visited-glint-b', 'line-opacity', lv.glint[1]);
-    set('visited-glint-c', 'line-opacity', lv.glint[2]);
   }
 
   /**
-   * Run the trail animation only while it can be seen and has something to animate: Shimmer or
-   * Flow, at least one driven block, page visible, map ready, Reduce Motion off. Anything else
-   * stops the loop and leaves the finish at rest (zero idle GPU).
+   * Run the shimmer animation only while a trail is visible, page is visible, map is ready, and
+   * Reduce Motion is off. Anything else stops the loop (zero idle GPU).
    */
   private syncTrailAnim(): void {
     const want =
       this.ready &&
-      this.trailEffect !== 'glow' &&
       this.hasTrail &&
       !document.hidden &&
       !this.reducedMotion.matches &&
@@ -952,24 +880,6 @@ export class MapController {
     this.trailLastPaint = now;
     this.paintTrail(now);
   };
-
-  /** Switch the trail's hue and finish on the spot: paint and visibility only, no data push. */
-  public setTrailStyle(color: TrailColor, effect: TrailEffect): void {
-    const recolor = color !== this.trailColor;
-    this.trailColor = color;
-    this.trailEffect = effect;
-    if (this.ready && this.map.getLayer('visited-body')) {
-      if (recolor) for (const id of TRAIL_LAYERS) this.map.setPaintProperty(id, 'line-color', this.trailLayerColor(id, color));
-      for (const k of ['a', 'b', 'c']) this.map.setLayoutProperty(`visited-glint-${k}`, 'visibility', effect === 'flow' ? 'visible' : 'none');
-      // Restart from rest, so no stale frame of the old finish lingers.
-      if (this.trailRaf) {
-        cancelAnimationFrame(this.trailRaf);
-        this.trailRaf = 0;
-      }
-      this.paintTrail(null);
-    }
-    this.syncTrailAnim();
-  }
 
   /** Tear down: stop every animation, drop document listeners, free the GL context. */
   public destroy(): void {

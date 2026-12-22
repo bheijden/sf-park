@@ -1,4 +1,4 @@
-import type { Destination, ParkedRecord, SavedPlace, SearchSession, TrailColor, TrailEffect, UserSettings } from './types';
+import type { Destination, ParkedRecord, SavedPlace, SearchSession, UserSettings } from './types';
 
 const KEYS = {
   settings: 'curbsf_settings_v1',
@@ -28,13 +28,9 @@ export const DEFAULT_SETTINGS: UserSettings = {
   scaleMode: 'days',
   scaleDays: 14,
   scaleWeekends: 2,
-  trailColor: 'violet',
-  trailEffect: 'flow',
   trailFadeMin: 10,
 };
 
-export const TRAIL_COLORS: readonly TrailColor[] = ['blue', 'violet', 'magenta', 'cyan'];
-export const TRAIL_EFFECTS: readonly TrailEffect[] = ['glow', 'shimmer', 'flow'];
 export const TRAIL_FADE_OPTIONS: readonly UserSettings['trailFadeMin'][] = [0, 5, 10, 15];
 export const SCALE_DAY_OPTIONS = [7, 10, 14, 21] as const;
 export const SCALE_WEEKEND_OPTIONS = [1, 2, 3, 4] as const;
@@ -65,10 +61,11 @@ export function loadSettings(): UserSettings {
   if (s.scaleMode !== 'days' && s.scaleMode !== 'weekends') s.scaleMode = DEFAULT_SETTINGS.scaleMode;
   if (!(SCALE_DAY_OPTIONS as readonly number[]).includes(s.scaleDays)) s.scaleDays = DEFAULT_SETTINGS.scaleDays;
   if (!(SCALE_WEEKEND_OPTIONS as readonly number[]).includes(s.scaleWeekends)) s.scaleWeekends = DEFAULT_SETTINGS.scaleWeekends;
-  if (!TRAIL_COLORS.includes(s.trailColor)) s.trailColor = DEFAULT_SETTINGS.trailColor;
-  if (!TRAIL_EFFECTS.includes(s.trailEffect)) s.trailEffect = DEFAULT_SETTINGS.trailEffect;
-  // Dropped with the Wash / Fade / Hatch trial (v19): don't carry it back into storage.
-  delete (s as Partial<UserSettings> & { visitedStyle?: unknown }).visitedStyle;
+  // Clean up dropped trial keys so they aren't carried back into storage.
+  const legacy = s as Partial<UserSettings> & { visitedStyle?: unknown; trailColor?: unknown; trailEffect?: unknown };
+  delete legacy.visitedStyle;
+  delete legacy.trailColor;
+  delete legacy.trailEffect;
   if (!TRAIL_FADE_OPTIONS.includes(s.trailFadeMin)) s.trailFadeMin = DEFAULT_SETTINGS.trailFadeMin;
   return s;
 }

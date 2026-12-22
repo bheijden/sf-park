@@ -145,10 +145,6 @@ export interface UserSettings {
   scaleDays: number;
   /** Weekends to survive for full green in 'weekends' mode (1–4); ends the Monday 8 AM after */
   scaleWeekends: number;
-  /** Hue of the driven-street trail (Settings → Experimental, and live in the Demo dock) */
-  trailColor: TrailColor;
-  /** Finish of the driven-street trail: steady, breathing, or with glints gliding along it */
-  trailEffect: TrailEffect;
   /**
    * How long the driven-street trail stays on the map, in minutes. It holds full strength
    * for the first ~half, then eases out toward the end (see trailOpacityFactor). 0 = Off: the
@@ -156,21 +152,6 @@ export interface UserSettings {
    */
   trailFadeMin: 0 | 5 | 10 | 15;
 }
-
-/**
- * The driven trail is a luminous glaze over the road bed and the inner edge of both curbs; the
- * curbs themselves never change. Its hue is a cool jewel tone, because the curb ramp (red →
- * orange → yellow → green) holds no blue, violet, magenta or cyan, so it can't be read as time.
- */
-export type TrailColor = 'blue' | 'violet' | 'magenta' | 'cyan';
-
-/**
- * Trail finish:
- *   glow     steady halo, glaze and glossy centre highlight; no animation
- *   shimmer  the highlight and halo breathe slowly (~2.8 s)
- *   flow     bright glints glide along every driven block
- */
-export type TrailEffect = 'glow' | 'shimmer' | 'flow';
 
 /** A single breadcrumb sample along the live driven trail: [lon, lat, tsMs, roadWidthM, breakFlag]. */
 export type TrailSample = [number, number, number, number, 0 | 1];

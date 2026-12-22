@@ -1,5 +1,5 @@
-const CACHE_NAME = 'curbsf-v22';
-const DATA_CACHE = 'curbsf-data-v22';
+const CACHE_NAME = 'curbsf-v23';
+const DATA_CACHE = 'curbsf-data-v23';
 
 self.addEventListener('install', (event) => {
   self.skipWaiting();
