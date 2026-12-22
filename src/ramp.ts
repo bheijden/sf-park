@@ -127,9 +127,9 @@ export const UNAVAILABLE: Record<ResolvedTheme, string> = {
   light: labToHex(lchToLab(UNAVAILABLE_LCH.light)),
 };
 
-// Curbs already checked on a drive get no colour of their own: they keep their place on the
-// ramp, and the Visited look (Wash / Fade / Hatch, see 'curbs-seen' and the 'visited-*' road-bed
-// layers in mapController.ts) marks them, so time is never hidden.
+// Curbs already checked on a drive never change: they keep their exact place on the ramp. The
+// driven trail (the 'visited-*' road-bed layers in mapController.ts) glazes the road between them
+// in a cool hue this ramp never uses, so time is never hidden or confused.
 
 /** No SFMTA data, a median, a park road: thin neutral grey, because we don't know. */
 export const NO_DATA: Record<ResolvedTheme, string> = {

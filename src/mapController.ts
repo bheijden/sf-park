@@ -6,7 +6,7 @@ import maplibregl, {
   type StyleSpecification,
 } from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
-import type { EvalResult, ParkedRecord, ParkingDataset, RawBlockface, VisitedStyle } from './types';
+import type { EvalResult, ParkedRecord, ParkingDataset, RawBlockface, TrailColor, TrailEffect } from './types';
 import type { DetailedCruisingRoute } from './cruisingRouter';
 import { NO_DATA, PAID, TARGET_START, UNAVAILABLE, curbRole, rampMapStops, rampX, type RampScale, type ResolvedTheme } from './ramp';
 import { durationShort } from './time';
@@ -82,23 +82,52 @@ const M_PER_DEG_LAT = 110540;
 const PX_PER_M_Z0 = 512 / (40075016.686 * COS_SF);
 /** A block with one mapped curb gets a band this wide (m) centred on that curb. */
 const LONE_CURB_BED_M = 4;
-/** Hatch tile, CSS px. Line patterns aren't stretched to the line's width, so the tile must be at
- * least as tall as the widest bed (HATCH_MAX_PX) or its top and bottom rows smear sideways. */
-const HATCH_TILE = { w: 16, h: 64, period: 8, stripe: 2.4 };
-const HATCH_MAX_PX = 60;
+/**
+ * The driven trail's hues. The curb ramp runs red → orange → yellow → green and holds no blue,
+ * violet, magenta or cyan, so a cool jewel tone on the road bed can never be read as parking time,
+ * where a grey one sinks into the asphalt. `color` tints the halo and the glaze; `sheen` is the
+ * glossy highlight down the middle and the travelling glints. Dark uses the bright, luminous end
+ * of each hue (it lifts off #1F2428); light uses the deep end with a pale-but-tinted sheen, so the
+ * highlight reads as gloss on a coloured ribbon, never as a white gap splitting it in two.
+ * Mirrored live to CSS as --trail-swatch / --trail-sheen (main.ts syncTrailCss).
+ */
+export const TRAIL_PALETTE: Record<TrailColor, Record<ResolvedTheme, { color: string; sheen: string }>> = {
+  blue: { dark: { color: '#38BDF8', sheen: '#E0F7FF' }, light: { color: '#2563EB', sheen: '#BFDBFE' } },
+  violet: { dark: { color: '#A855F7', sheen: '#F3E8FF' }, light: { color: '#7C3AED', sheen: '#DDD6FE' } },
+  magenta: { dark: { color: '#F43F8E', sheen: '#FFE4F1' }, light: { color: '#DB2777', sheen: '#FBCFE8' } },
+  cyan: { dark: { color: '#22D3EE', sheen: '#ECFEFF' }, light: { color: '#0891B2', sheen: '#A5F3FC' } },
+};
 
 /**
- * Wash trail: a translucent ink glaze over the driven road and the inner half of both curbs.
- * Neutral ink, not a hue, because on this map colour only ever means time. Dark lifts the
- * asphalt (#1F2428 → ≈#585C5E), light shades it (#F9F9F8 → ≈#CDCECE): both read at a glance and
- * keep the route ink (≥ 46 % mix, drawn on top) clearly stronger. Mirrors --trail-wash in CSS.
+ * Base strength of each trail layer (multiplied by the animation's amplitude and, through the
+ * colour's alpha, by the trail factor `f`). Light needs a firmer glaze for the hue to carry on
+ * near-white asphalt; dark needs less, the hue glows on its own.
  */
-const TRAIL_WASH: Record<ResolvedTheme, { color: string; opacity: number }> = {
-  dark: { color: '#EDEFEC', opacity: 0.3 },
-  light: { color: '#1B1F22', opacity: 0.2 },
+const TRAIL_ALPHA: Record<ResolvedTheme, { halo: number; body: number; sheen: number; glint: number }> = {
+  dark: { halo: 0.38, body: 0.42, sheen: 0.62, glint: 0.95 },
+  light: { halo: 0.26, body: 0.36, sheen: 0.9, glint: 1 },
 };
+
+/** Trail layers, bottom to top; all read the `beds` source, lit beds only. */
+const TRAIL_LAYERS = ['visited-halo', 'visited-body', 'visited-sheen', 'visited-glint-a', 'visited-glint-b', 'visited-glint-c'] as const;
 /**
- * Extra width (CSS px, both sides together) the Wash adds to the curb-to-curb bed. Bed edges sit
+ * Flow glints: one dash per 9 line-widths, the same pattern shifted by a third of a period on
+ * each layer. Cross-fading a → b → c in turn moves the light along the street (a three-phase
+ * chaser: two phases alone would only flicker back and forth, with no direction).
+ */
+const GLINT_DASH: Record<'a' | 'b' | 'c', number[]> = {
+  a: [2, 7],
+  b: [0, 3, 2, 4],
+  c: [0, 6, 2, 1],
+};
+/** Animation timing: shimmer breathes once per period; flow moves the glints one dash period. */
+const SHIMMER_MS = 2800;
+const FLOW_MS = 1500;
+/** ~24 fps is plenty for a soft gleam, and halves the GPU work of a 60 Hz loop. */
+const TRAIL_FRAME_MS = 40;
+
+/**
+ * Extra width (CSS px, both sides together) the glaze adds to the curb-to-curb bed. Bed edges sit
  * on the curb centre lines, so the bed alone already covers each curb's inner half; this pad nudges
  * the glaze a hair past the centre line and no further, leaving the outer half of every curb crisp.
  */
@@ -109,6 +138,15 @@ const WASH_PAD_PX: [number, number][] = [
   [16.5, 1],
   [18, 1.5],
   [20, 2],
+];
+/** The halo's extra width over the bed: soft bloom that reaches over the inner half of each curb. */
+const HALO_PAD_PX: [number, number][] = [
+  [12, 2],
+  [14, 3],
+  [15, 4],
+  [16.5, 5],
+  [18, 6],
+  [20, 8],
 ];
 
 /** Share of the fade window the trail holds at full strength before it starts to ease out. */
@@ -280,8 +318,14 @@ export class MapController {
   private seen = new Map<number, number>(); // bfId -> freshness (0.22..1.0)
   /** Feature index by blockface id, for cheap per-curb diffs. */
   private featureIdx = new Map<number, number>();
-  /** How driven blocks are drawn (see VisitedStyle). */
-  private visitedStyle: VisitedStyle = 'wash';
+  /** The driven trail's hue and finish (see TrailColor, TrailEffect). */
+  private trailColor: TrailColor = 'blue';
+  private trailEffect: TrailEffect = 'shimmer';
+  /** Trail animation: rAF handle (0 = stopped) and when the last frame was painted. */
+  private trailRaf = 0;
+  private trailLastPaint = 0;
+  private readonly reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+  private readonly onVisibility = () => this.syncTrailAnim();
   /** One road-bed line per block (cnn), lit as `v` = 1 once any of its curbs is checked. */
   private beds: GeoJSON.FeatureCollection<GeoJSON.LineString> | null = null;
   /** Blockface ids behind each bed, and the beds each blockface belongs to. */
@@ -325,6 +369,9 @@ export class MapController {
       a?.removeAttribute('open');
     });
     this.loadStyle(theme);
+    // A hidden page never animates; coming back picks the gleam up where the clock says.
+    document.addEventListener('visibilitychange', this.onVisibility);
+    this.reducedMotion.addEventListener?.('change', this.onVisibility);
 
     this.map.on('style.load', () => this.addOverlay());
     this.map.on('dragstart', () => this.cb.onUserPan());
@@ -432,6 +479,7 @@ export class MapController {
     if (theme === this.theme) return;
     this.theme = theme;
     this.ready = false;
+    this.syncTrailAnim();
     this.map.setStyle(OFFLINE_STYLE(theme), { diff: false });
     this.loadStyle(theme);
   }
@@ -456,7 +504,7 @@ export class MapController {
 
   /**
    * One road-bed line per block, down the middle between its L and R curbs and as wide as the
-   * gap between them, so Wash and Hatch fill exactly the asphalt you drove. A block with a
+   * gap between them, so the trail fills exactly the asphalt you drove. A block with a
    * single mapped curb (or curbs that don't face each other) gets a narrow band on each curb.
    */
   private buildBeds(bfs: RawBlockface[]): void {
@@ -530,6 +578,7 @@ export class MapController {
       this.ready = true;
       // Catch up on anything (checked curbs, a new heatmap) that changed while not ready.
       this.pushCurbs();
+      this.syncTrailAnim();
       return;
     }
     const t = this.theme;
@@ -545,28 +594,6 @@ export class MapController {
     this.map.addSource('route-marks', { type: 'geojson', data: empty });
     this.map.addSource('beds', { type: 'geojson', data: this.beds || empty, tolerance: 0.2, promoteId: 'i' });
     if (this.beds) this.bedsDirty = false;
-
-    // Driven blocks: one road-bed line per block between its two curbs. Hatch sits lowest, under
-    // the curbs; the Wash trail is added further up, over them (see 'visited-wash').
-    this.addHatchImage();
-    const bedLine = (id: string, style: VisitedStyle, paint: Record<string, unknown>) =>
-      this.map.addLayer(
-        {
-          id,
-          type: 'line',
-          source: 'beds',
-          filter: ['==', ['get', 'v'], 1],
-          layout: { 'line-cap': 'butt', 'line-join': 'round', visibility: this.visitedStyle === style ? 'visible' : 'none' },
-          paint,
-        } as LayerSpecification,
-        below
-      );
-    // Hatch lives on the road bed below the curbs (architectural striped asphalt between colored curbs).
-    bedLine('visited-hatch', 'hatch', {
-      'line-pattern': 'visited-hatch',
-      'line-width': this.bedWidth(HATCH_MAX_PX),
-      'line-opacity': ['get', 'f'],
-    });
 
     this.map.addLayer(
       {
@@ -626,29 +653,16 @@ export class MapController {
       'line-width': ['interpolate', ['linear'], ['zoom'], 12, 0.8, 15, 1.6, 17, 2.6, 19, 3.6],
       'line-opacity': ['case', ['==', ['get', 'w'], 1], 0.75, 0.35],
     });
-    // Checked curbs. Wash and Hatch draw them exactly like fresh ones (the road bed carries
-    // "driven"); Fade sinks them thin, faint and greyed. Paint is set in applyPaint().
-    curbLine(
-      'curbs-seen',
-      ['all', ['==', ['get', 'k'], 4], ['==', ['get', 'v'], 1]],
-      { 'line-color': this.rampExpr(), 'line-width': 2, 'line-opacity': 0.9 },
-      { layout: { 'line-cap': 'butt', 'line-join': 'round', 'line-sort-key': ['get', 'x'] } } as Partial<LayerSpecification>
-    );
+    // Every curb on the ramp, driven or not: a checked curb keeps its exact colour, width and
+    // opacity. "Driven" is said only by the trail glazed over the road bed above.
     curbLine(
       'curbs-ramp',
-      ['all', ['==', ['get', 'k'], 4], ['==', ['get', 'v'], 0]],
+      ['==', ['get', 'k'], 4],
       { 'line-color': this.rampExpr(), 'line-width': 2, 'line-opacity': 0.9 },
       { layout: { 'line-cap': 'butt', 'line-join': 'round', 'line-sort-key': ['get', 'x'] } } as Partial<LayerSpecification>
     );
 
-    // Wash: the driven trail, layered on top. A translucent ink glaze across the asphalt that laps
-    // just onto the inner half of both curbs, so their colour still reads through it and their
-    // outer half stays crisp. Fades out with the trail's late-fade factor `f`.
-    bedLine('visited-wash', 'wash', {
-      'line-color': TRAIL_WASH[t].color,
-      'line-width': this.bedWidth(undefined, WASH_PAD_PX),
-      'line-opacity': ['*', TRAIL_WASH[t].opacity, ['get', 'f']],
-    });
+    this.addTrailLayers(below);
 
     // Selected curb: an ink casing around its own colour.
     curbLine(
@@ -753,6 +767,7 @@ export class MapController {
     this.drawWalk();
     this.setRoute(this.route);
     if (this.gps) this.drawAccuracy();
+    this.syncTrailAnim();
   }
 
   /** Fixed 0..1 expression: the scale lives in each feature's x, so changing it never restyles. */
@@ -761,23 +776,12 @@ export class MapController {
   }
 
   /**
-   * Fade's checked curbs: the same ramp pulled halfway to a neutral grey, so a checked green
-   * still reads faintly green but never competes with a fresh one. Hue survives, so even faint
-   * it stays apart from the muted brick red and the no-data grey.
-   */
-  private fadedRampExpr(): ExpressionSpecification {
-    const grey = this.theme === 'dark' ? '#6E767B' : '#A3AAAE';
-    const stops = rampMapStops(this.theme).map((v) => (typeof v === 'string' ? mixHex(v, grey, 0.5) : v));
-    return ['interpolate-lab', ['linear'], ['get', 'x'], ...stops] as unknown as ExpressionSpecification;
-  }
-
-  /**
    * Road-bed width: the bed's real curb-to-curb width (`rw`, metres) converted to pixels at each
    * zoom, so it fills the asphalt exactly. A floor keeps it legible zoomed out, where the curbs
-   * nearly touch: there it shows as a band around them. `cap` keeps a pattern inside its tile;
-   * `pad` adds px per zoom stop (same stops as the floor).
+   * nearly touch: there it shows as a band around them. `pad` adds px per zoom stop (same stops as
+   * the floor); `scale` takes a share of the whole (the sheen and glints run down the middle).
    */
-  private bedWidth(cap?: number, pad?: [number, number][]): ExpressionSpecification {
+  private bedWidth(pad?: [number, number][], scale = 1): ExpressionSpecification {
     const floor: [number, number][] = [
       [12, 4],
       [14, 6],
@@ -791,51 +795,207 @@ export class MapController {
       const add = pad?.find(([pz]) => pz === z)?.[1] ?? 0;
       if (add) e = ['+', e, add];
       e = ['max', min, e];
-      if (cap) e = ['min', cap, e];
+      if (scale !== 1) e = ['*', scale, e];
       return [z, e];
     });
     return ['interpolate', ['exponential', 2], ['zoom'], ...stops] as unknown as ExpressionSpecification;
   }
 
+  // ---------------------------------------------------------------- the driven trail
   /**
-   * Hatch: 45° stripes across the road bed, like a painted keep-clear zone on an architect's
-   * plan. Drawn once per style load in the theme's ink over a faint road tint, opaque, so
-   * nothing below shows through. The tile repeats along the street every 16 px (two stripes).
+   * A trail colour whose alpha is the bed's trail factor `f`. This is how the late fade reaches
+   * every trail layer (final opacity = line-opacity × f) while line-opacity itself stays a plain
+   * number: MapLibre re-lays-out the whole source whenever a data-driven paint value changes, so
+   * the animation may only ever touch constant line-opacity / line-blur. Set once per colour.
    */
-  private addHatchImage(): void {
-    const id = 'visited-hatch';
-    if (this.map.hasImage(id)) this.map.removeImage(id);
-    const t = this.theme;
-    const road = BASE[t].roadMinor;
-    const ink = INK[t];
-    const r = 2;
-    const c = document.createElement('canvas');
-    c.width = HATCH_TILE.w * r;
-    c.height = HATCH_TILE.h * r;
-    const g = c.getContext('2d');
-    if (!g) return;
-    g.fillStyle = mixHex(road, ink, t === 'dark' ? 0.1 : 0.06);
-    g.fillRect(0, 0, c.width, c.height);
-    g.strokeStyle = mixHex(road, ink, t === 'dark' ? 0.62 : 0.5);
-    g.lineWidth = HATCH_TILE.stripe * r;
-    g.lineCap = 'butt';
-    g.beginPath();
-    // Stripes run x − y = const; starting a whole tile height left keeps both edges seamless.
-    for (let x0 = -c.height; x0 <= c.width; x0 += HATCH_TILE.period * r) {
-      g.moveTo(x0, c.height);
-      g.lineTo(x0 + c.height, 0);
-    }
-    g.stroke();
-    this.map.addImage(id, g.getImageData(0, 0, c.width, c.height), { pixelRatio: r });
+  private trailRgba(hex: string): ExpressionSpecification {
+    const ch = (i: number) => parseInt(hex.slice(i, i + 2), 16);
+    return ['rgba', ch(1), ch(3), ch(5), ['get', 'f']];
   }
 
-  /** Switch the driven-block look on the spot: layer visibility and paint only, no data push. */
-  public setVisitedStyle(style: VisitedStyle): void {
-    this.visitedStyle = style;
-    if (!this.ready || !this.map.getLayer('visited-wash')) return;
-    this.map.setLayoutProperty('visited-wash', 'visibility', style === 'wash' ? 'visible' : 'none');
-    this.map.setLayoutProperty('visited-hatch', 'visibility', style === 'hatch' ? 'visible' : 'none');
-    this.applyPaint();
+  /**
+   * Each trail layer's colour: halo and body in the hue, sheen in the sheen tint. Glints are the
+   * brightest thing on the trail: on dark the sheen already is near-white; on light it sits too
+   * close to the pale glaze, so it's pushed halfway to white to flash clearly as it passes.
+   */
+  private trailLayerColor(id: (typeof TRAIL_LAYERS)[number], color: TrailColor): ExpressionSpecification {
+    const pal = TRAIL_PALETTE[color][this.theme];
+    if (id === 'visited-halo' || id === 'visited-body') return this.trailRgba(pal.color);
+    if (id === 'visited-sheen' || this.theme === 'dark') return this.trailRgba(pal.sheen);
+    return this.trailRgba(mixHex(pal.sheen, '#FFFFFF', 0.55));
+  }
+
+  /**
+   * The driven trail, above the curbs and below the selection and the loop, bottom to top:
+   *   halo   soft bloom in the hue, a few px wider than the bed, so the glow laps onto the inner
+   *          half of both curbs and fades out before their outer edge
+   *   body   the coloured glass glaze over the asphalt and each curb's inner half
+   *   sheen  a narrow, softened highlight down the middle: the gloss that makes it read as shiny
+   *   glint  a / b / c, Flow only: short bright dashes, cross-faded in turn so light travels
+   * Curbs are never touched: their colour, width and opacity stay exactly as on any other street.
+   */
+  private addTrailLayers(below: string | undefined): void {
+    const color = (id: (typeof TRAIL_LAYERS)[number]) => this.trailLayerColor(id, this.trailColor);
+    const lv = this.trailLevels(null);
+    const instant = { duration: 0, delay: 0 };
+    const layer = (id: string, paint: Record<string, unknown>, visible = true) =>
+      this.map.addLayer(
+        {
+          id,
+          type: 'line',
+          source: 'beds',
+          filter: ['==', ['get', 'v'], 1],
+          layout: { 'line-cap': 'butt', 'line-join': 'round', visibility: visible ? 'visible' : 'none' },
+          // Animated values are set ~24×/s: no 300 ms default transition smearing them.
+          paint: { ...paint, 'line-opacity-transition': instant, 'line-blur-transition': instant },
+        } as LayerSpecification,
+        below
+      );
+    layer('visited-halo', {
+      'line-color': color('visited-halo'),
+      'line-width': this.bedWidth(HALO_PAD_PX),
+      'line-blur': lv.haloBlur,
+      'line-opacity': lv.halo,
+    });
+    layer('visited-body', {
+      'line-color': color('visited-body'),
+      'line-width': this.bedWidth(WASH_PAD_PX),
+      'line-opacity': lv.body,
+    });
+    layer('visited-sheen', {
+      'line-color': color('visited-sheen'),
+      'line-width': this.bedWidth(undefined, 0.32),
+      'line-blur': 1.2,
+      'line-opacity': lv.sheen,
+    });
+    (['a', 'b', 'c'] as const).forEach((k, i) =>
+      layer(
+        `visited-glint-${k}`,
+        {
+          'line-color': color(`visited-glint-${k}`),
+          'line-width': this.bedWidth(undefined, 0.42),
+          'line-dasharray': GLINT_DASH[k],
+          'line-blur': 1.4,
+          'line-opacity': lv.glint[i],
+        },
+        this.trailEffect === 'flow'
+      )
+    );
+    this.trailPainted.clear();
+  }
+
+  /**
+   * Layer strengths for the active finish at time `now` (ms), or its resting look for `null`
+   * (Glow, Reduce Motion, a hidden page). All are multiplied by `f` through the colour's alpha.
+   *   shimmer  w = ½ − ½·cos(2π·t / 2.8 s), a calm 0 → 1 → 0 breath. The sheen swells
+   *            0.35 → 1.2× its base, the halo 0.55 → 1.3× with its blur 3.5 → 6.5 px.
+   *   flow     φ = t / 1.5 s. Glint k (0, 1, 2) is lit by ((1 + cos 2π(φ − k/3)) / 2)³: each peaks
+   *            in turn, a third of a period apart, and the cube keeps one clearly brightest at a
+   *            time, so light slides 3 line-widths forward per step, one dash period per 1.5 s.
+   *            The steady sheen dims to half, so the moving light is what catches the eye.
+   */
+  private trailLevels(now: number | null): { halo: number; haloBlur: number; body: number; sheen: number; glint: [number, number, number] } {
+    const A = TRAIL_ALPHA[this.theme];
+    const e = this.trailEffect;
+    if (e === 'shimmer') {
+      const w = now === null ? 0.6 : 0.5 - 0.5 * Math.cos((2 * Math.PI * now) / SHIMMER_MS);
+      return {
+        halo: Math.min(1, A.halo * (0.55 + 0.75 * w)),
+        haloBlur: 3.5 + 3 * w,
+        body: A.body,
+        sheen: Math.min(1, A.sheen * (0.35 + 0.85 * w)),
+        glint: [0, 0, 0],
+      };
+    }
+    if (e === 'flow') {
+      // At rest (Reduce Motion, hidden) one set of glints stays lit, so Flow still reads as Flow.
+      const phi = now === null ? 0 : now / FLOW_MS;
+      const g = (k: number) => A.glint * ((1 + Math.cos(2 * Math.PI * (phi - k / 3))) / 2) ** 3;
+      return { halo: A.halo * 0.85, haloBlur: 5, body: A.body, sheen: A.sheen * 0.5, glint: [g(0), g(1), g(2)] };
+    }
+    return { halo: A.halo, haloBlur: 5, body: A.body, sheen: A.sheen, glint: [0, 0, 0] };
+  }
+
+  /** Last value set per `layer|property`, so a frame only touches what moved. */
+  private trailPainted = new Map<string, number>();
+
+  private paintTrail(now: number | null): void {
+    if (!this.ready || !this.map.getLayer('visited-body')) return;
+    const lv = this.trailLevels(now);
+    const set = (layer: string, prop: 'line-opacity' | 'line-blur', v: number) => {
+      const key = `${layer}|${prop}`;
+      const r = Math.round(v * 100) / 100;
+      if (this.trailPainted.get(key) === r) return;
+      this.trailPainted.set(key, r);
+      this.map.setPaintProperty(layer, prop, r);
+    };
+    set('visited-halo', 'line-opacity', lv.halo);
+    set('visited-halo', 'line-blur', lv.haloBlur);
+    set('visited-body', 'line-opacity', lv.body);
+    set('visited-sheen', 'line-opacity', lv.sheen);
+    set('visited-glint-a', 'line-opacity', lv.glint[0]);
+    set('visited-glint-b', 'line-opacity', lv.glint[1]);
+    set('visited-glint-c', 'line-opacity', lv.glint[2]);
+  }
+
+  /**
+   * Run the trail animation only while it can be seen and has something to animate: Shimmer or
+   * Flow, at least one driven block, page visible, map ready, Reduce Motion off. Anything else
+   * stops the loop and leaves the finish at rest (zero idle GPU).
+   */
+  private syncTrailAnim(): void {
+    const want =
+      this.ready &&
+      this.trailEffect !== 'glow' &&
+      this.seen.size > 0 &&
+      !document.hidden &&
+      !this.reducedMotion.matches &&
+      !!this.map.getLayer('visited-body');
+    if (want && !this.trailRaf) {
+      this.trailLastPaint = 0;
+      this.trailRaf = requestAnimationFrame(this.trailTick);
+    } else if (!want && this.trailRaf) {
+      cancelAnimationFrame(this.trailRaf);
+      this.trailRaf = 0;
+      this.paintTrail(null);
+    }
+  }
+
+  /** One animation frame, throttled to ~24 fps: paint constants only, never the GeoJSON. */
+  private readonly trailTick = (now: number): void => {
+    this.trailRaf = requestAnimationFrame(this.trailTick);
+    if (now - this.trailLastPaint < TRAIL_FRAME_MS) return;
+    this.trailLastPaint = now;
+    this.paintTrail(now);
+  };
+
+  /** Switch the trail's hue and finish on the spot: paint and visibility only, no data push. */
+  public setTrailStyle(color: TrailColor, effect: TrailEffect): void {
+    const recolor = color !== this.trailColor;
+    this.trailColor = color;
+    this.trailEffect = effect;
+    if (this.ready && this.map.getLayer('visited-body')) {
+      if (recolor) for (const id of TRAIL_LAYERS) this.map.setPaintProperty(id, 'line-color', this.trailLayerColor(id, color));
+      for (const k of ['a', 'b', 'c']) this.map.setLayoutProperty(`visited-glint-${k}`, 'visibility', effect === 'flow' ? 'visible' : 'none');
+      // Restart from rest, so no stale frame of the old finish lingers.
+      if (this.trailRaf) {
+        cancelAnimationFrame(this.trailRaf);
+        this.trailRaf = 0;
+      }
+      this.paintTrail(null);
+    }
+    this.syncTrailAnim();
+  }
+
+  /** Tear down: stop every animation, drop document listeners, free the GL context. */
+  public destroy(): void {
+    cancelAnimationFrame(this.trailRaf);
+    this.trailRaf = 0;
+    cancelAnimationFrame(this.gpsAnim);
+    document.removeEventListener('visibilitychange', this.onVisibility);
+    this.reducedMotion.removeEventListener?.('change', this.onVisibility);
+    this.ready = false;
+    this.map.remove();
   }
 
   private applyPaint(): void {
@@ -866,14 +1026,10 @@ export class MapController {
       24,
       c,
     ];
-    // `m` scales every stop (zoom expressions can't be wrapped in a multiply); it may be a data
-    // expression, which is how Fade's checked curbs grow back as their trail fades.
     const stopsAt: [number, ExpressionSpecification][] = exp
       ? [[12, bySp(0.8, 1.4, 2)], [14.5, bySp(1.4, 2.8, 4.4)], [16.5, bySp(2.2, 4.2, 6.4)], [19, bySp(3.4, 6, 9)]]
       : [[12, byX(0.8, 1.3 * k, 1.7 * k)], [14.5, byX(1.4, 2.5 * k, 3.1 * k)], [16.5, byX(2.3, 3.8 * k, 4.6 * k)], [19, byX(3.4, 5.6 * k, 6.6 * k)]];
-    const widthAt = (m: number | ExpressionSpecification): ExpressionSpecification =>
-      ['interpolate', ['linear'], ['zoom'], ...stopsAt.flatMap(([z, e]) => [z, m === 1 ? e : ['*', e, m]])] as unknown as ExpressionSpecification;
-    const width = widthAt(1);
+    const width = ['interpolate', ['linear'], ['zoom'], ...stopsAt.flat()] as unknown as ExpressionSpecification;
     const targetMode = this.heat?.targetHours != null;
     // Even the shortest qualifying stay stays clearly brighter than the muted red beside it.
     const base: ExpressionSpecification = targetMode
@@ -883,17 +1039,6 @@ export class MapController {
     this.map.setPaintProperty('curbs-ramp', 'line-color', this.rampExpr());
     this.map.setPaintProperty('curbs-ramp', 'line-width', width);
     this.map.setPaintProperty('curbs-ramp', 'line-opacity', opacity);
-    // Checked curbs. Wash / Hatch: untouched, both curbs keep their full colour and weight; the
-    // trail over or under the road says "driven". Fade: a dramatic step back, under half the
-    // width, about a third of the opacity and greyed, so the streets still to check glow and the
-    // driven ones sink into the basemap. Each curb's trail factor `f` (1 fresh → 0 expired)
-    // blends that back toward the full curb, so Fade follows the same late-fade as the trail.
-    const fade = this.visitedStyle === 'fade';
-    const lerpF = (atFresh: number): ExpressionSpecification => ['-', 1, ['*', 1 - atFresh, ['get', 'f']]];
-    const fadedColor = ['interpolate-lab', ['linear'], ['get', 'f'], 0, this.rampExpr(), 1, this.fadedRampExpr()] as unknown as ExpressionSpecification;
-    this.map.setPaintProperty('curbs-seen', 'line-color', fade ? fadedColor : this.rampExpr());
-    this.map.setPaintProperty('curbs-seen', 'line-width', fade ? widthAt(lerpF(0.45)) : width);
-    this.map.setPaintProperty('curbs-seen', 'line-opacity', fade ? ['*', opacity, lerpF(this.theme === 'dark' ? 0.34 : 0.4)] : opacity);
   }
 
   // ---------------------------------------------------------------- data
@@ -1099,9 +1244,10 @@ export class MapController {
 
   /**
    * The driven trail: bfId → trail factor `f` (1 fresh … >0 nearly gone; see trailOpacityFactor).
-   * Curbs on it are drawn in the active visited look and unlabeled; curbs left off it read as
-   * fresh again. `f` is quantised to 1/20 steps (floor 0.05, so a curb stays on the trail until
-   * the caller drops it), which keeps a fading trail to a handful of small diffs.
+   * Their blocks' beds carry the glowing trail; the curbs keep their colour and only lose their
+   * duration label. Curbs left off it read as fresh again. `f` is quantised to 1/20 steps (floor
+   * 0.05, so a curb stays on the trail until the caller drops it), which keeps a fading trail to a
+   * handful of small diffs.
    */
   public setSeen(trail: Map<number, number>): void {
     const next = new Map<number, number>();
@@ -1127,6 +1273,7 @@ export class MapController {
     for (const id of this.seen.keys()) if (!next.has(id)) setCurb(id, 0, 1);
     for (const [id, f] of next) if (this.seen.get(id) !== f) setCurb(id, 1, f);
     this.seen = next;
+    this.syncTrailAnim();
     const bedUpdate: Diff[] = [];
     for (const b of touchedBeds) {
       const p = this.beds?.features[b]?.properties as Record<string, unknown> | undefined;

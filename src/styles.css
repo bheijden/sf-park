@@ -1,6 +1,7 @@
 /* CurbSF: a calm instrument for San Francisco curbs.
  * Colour is reserved for time. The chrome is fog by day and asphalt by night;
- * every hue on screen comes from the Stay ramp (src/ramp.ts).
+ * every warm hue on screen comes from the Stay ramp (src/ramp.ts). The one cool accent is the
+ * driven trail (--trail-swatch), a hue the ramp never uses, so it can't be read as time.
  * Type: Overpass, an open descendant of Highway Gothic, the face on the signs at the curb.
  */
 
@@ -32,12 +33,11 @@
   --unavail: oklch(0.66 0.085 20);
   --nodata: #b9bec2;
   --paid: #9c9384;
-  /* Driven road, as on the map. --trail-wash mirrors TRAIL_WASH, --road-minor BASE.roadMinor,
-     --bed-* the hatch tile (all in mapController.ts). */
+  /* Driven road, as on the map. --road-minor mirrors BASE.roadMinor; --trail-swatch / --trail-sheen
+     the chosen TRAIL_PALETTE hue (mapController.ts), set live on <html> by main.ts syncTrailCss. */
   --road-minor: #f9f9f8;
-  --trail-wash: rgba(27, 31, 34, 0.2);
-  --bed-hatch: #ececeb;
-  --bed-stripe: #8a8c8d;
+  --trail-swatch: #2563eb;
+  --trail-sheen: #bfdbfe;
   --ramp: linear-gradient(
     90deg,
     oklch(0.7 0.15 34),
@@ -69,9 +69,6 @@
   --nodata: #4a5157;
   --paid: #8c8577;
   --road-minor: #1f2428;
-  --trail-wash: rgba(237, 239, 236, 0.3);
-  --bed-hatch: #34383c;
-  --bed-stripe: #9fa2a2;
   --ramp: linear-gradient(
     90deg,
     oklch(0.64 0.15 36),
@@ -462,13 +459,13 @@ button {
 .demo-turn svg {
   color: currentColor;
 }
-/* Visited look, switchable mid-drive: same streets, three treatments, one tap apart. */
-.demo-look .demo-tag {
-  color: var(--ink-2);
+/* Trail, switchable mid-drive: colour dots on the left, finish on the right, one tap apart. */
+.demo-trail {
+  gap: 6px;
 }
 .demo-seg {
   flex: 1;
-  max-width: 260px;
+  max-width: 230px;
   display: inline-flex;
   gap: 2px;
   padding: 2px;
@@ -477,7 +474,9 @@ button {
 }
 .demo-seg button {
   flex: 1;
+  min-width: 0;
   height: 32px;
+  padding: 0 4px;
   border-radius: 999px;
   color: var(--ink-2);
   font-size: 13px;
@@ -486,6 +485,54 @@ button {
 .demo-seg button.on {
   background: var(--ink);
   color: var(--on-ink);
+}
+/* Trail colour swatches: a glossy jewel dot (hue + a specular highlight) inside a 32 px target.
+   The selected one gets a paper gap and a ring in its own hue. */
+.trail-dots {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.trail-dot {
+  --c: var(--cl);
+  --s: var(--sl);
+  position: relative;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: none;
+}
+[data-theme='dark'] .trail-dot {
+  --c: var(--cd);
+  --s: var(--sd);
+}
+.trail-dot::before {
+  content: '';
+  position: absolute;
+  inset: 6px;
+  border-radius: 50%;
+  background:
+    radial-gradient(circle at 34% 30%, var(--s) 0 16%, transparent 52%),
+    linear-gradient(160deg, color-mix(in srgb, var(--c) 82%, #fff) 0%, var(--c) 55%, color-mix(in srgb, var(--c) 78%, #000) 100%);
+  box-shadow: 0 0 6px -1px color-mix(in srgb, var(--c) 70%, transparent);
+  transition: transform 0.15s;
+}
+.trail-dot.on::before {
+  box-shadow: 0 0 0 2px var(--paper), 0 0 0 4px var(--c), 0 0 10px 1px color-mix(in srgb, var(--c) 55%, transparent);
+}
+.trail-dot:active::before {
+  transform: scale(0.9);
+}
+.setting .trail-dots {
+  gap: 4px;
+}
+.setting .trail-dot {
+  width: 36px;
+  height: 36px;
+}
+.setting .trail-dot::before {
+  inset: 7px;
 }
 .ls-demo {
   display: inline-flex;
@@ -665,31 +712,61 @@ button {
 .gk-paid {
   background: repeating-linear-gradient(90deg, var(--paid) 0 5px, transparent 5px 8px);
 }
-/* Checked this drive, in the active Visited look. Only shown on a drive (search or demo).
-   Wash: a 3 px ramp curb on each side of a 4 px road, with the translucent trail (6 px) over
-   the road and the inner pixel of each curb, as on the map. Hatch: the hatched bed between two
-   ramp curbs. Fade: a thin, faint, greyed ramp. Negative margins keep the key row's height. */
+/* Checked this drive, as on the map. Only shown on a drive (search or demo). Two crisp 2.5 px
+   amber → green curbs flank a 5 px road; the trail glaze (7 px) covers the road and the inner
+   pixel of each curb, with a bright sheen line down its middle and a soft bloom in the hue.
+   Negative margins keep the key row's height. */
 .gk i.gk-checked {
+  position: relative;
+  overflow: hidden;
   height: 10px;
   margin: -2px 0;
   border-radius: 2px;
-}
-.gk i.gk-wash {
   background:
-    linear-gradient(var(--trail-wash), var(--trail-wash)) center / 100% 6px no-repeat,
-    linear-gradient(var(--road-minor), var(--road-minor)) center / 100% 4px no-repeat,
-    var(--ramp);
+    linear-gradient(var(--trail-sheen), var(--trail-sheen)) center / 100% 1.5px no-repeat,
+    linear-gradient(color-mix(in srgb, var(--trail-swatch) 78%, transparent), color-mix(in srgb, var(--trail-swatch) 78%, transparent)) center / 100%
+      7px no-repeat,
+    linear-gradient(var(--road-minor), var(--road-minor)) center / 100% 5px no-repeat,
+    var(--ramp) right / 190% 100% no-repeat;
+  box-shadow: 0 0 6px -1px color-mix(in srgb, var(--trail-swatch) 70%, transparent);
 }
-.gk i.gk-hatch {
-  background: repeating-linear-gradient(-45deg, var(--bed-stripe) 0 1.3px, var(--bed-hatch) 1.3px 3.6px) center / 100% 6px no-repeat,
-    var(--ramp);
+/* The key moves the way the map does: Shimmer breathes its sheen, Flow sends a glint across. */
+.gk i.gk-checked::after {
+  content: '';
+  position: absolute;
+  inset: 3px 0;
+  opacity: 0;
+  background: linear-gradient(90deg, transparent, var(--trail-sheen), transparent) center / 100% 100% no-repeat;
 }
-.gk i.gk-fade {
-  height: 3px;
-  margin: 1.5px 0;
-  background: var(--ramp);
-  opacity: 0.42;
-  filter: saturate(0.5);
+.gk i.gk-checked.fx-shimmer::after {
+  inset: 3.5px 0;
+  background: var(--trail-sheen);
+  animation: gk-breathe 2.8s ease-in-out infinite;
+}
+.gk i.gk-checked.fx-flow::after {
+  background-size: 9px 100%;
+  background-position: -9px 50%;
+  opacity: 1;
+  animation: gk-glide 1.5s linear infinite;
+}
+@keyframes gk-breathe {
+  0%,
+  100% {
+    opacity: 0;
+  }
+  50% {
+    opacity: 0.85;
+  }
+}
+@keyframes gk-glide {
+  to {
+    background-position: 31px 50%;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .gk i.gk-checked::after {
+    animation: none;
+  }
 }
 .gk.on {
   color: var(--ink);
