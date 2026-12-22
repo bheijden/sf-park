@@ -8,7 +8,7 @@ import maplibregl, {
 import 'maplibre-gl/dist/maplibre-gl.css';
 import type { EvalResult, ParkedRecord, ParkingDataset, RawBlockface, TrailColor, TrailEffect } from './types';
 import type { DetailedCruisingRoute } from './cruisingRouter';
-import { NO_DATA, PAID, TARGET_START, UNAVAILABLE, curbRole, rampMapStops, rampX, type RampScale, type ResolvedTheme } from './ramp';
+import { NO_DATA, PAID, UNAVAILABLE, curbRole, rampMapStops, rampX, type RampScale, type ResolvedTheme } from './ramp';
 import { durationShort } from './time';
 
 const STYLE_URL: Record<ResolvedTheme, string> = {
@@ -108,7 +108,7 @@ const TRAIL_ALPHA: Record<ResolvedTheme, { halo: number; body: number; sheen: nu
   light: { halo: 0.26, body: 0.36, sheen: 0.9, glint: 1 },
 };
 
-/** Trail layers, bottom to top; all read the `beds` source, lit beds only. */
+/** Trail layers, bottom to top; all read the `trail` source strictly BELOW all curbs. */
 const TRAIL_LAYERS = ['visited-halo', 'visited-body', 'visited-sheen', 'visited-glint-a', 'visited-glint-b', 'visited-glint-c'] as const;
 /**
  * Flow glints: one dash per 9 line-widths, the same pattern shifted by a third of a period on
@@ -127,27 +127,36 @@ const FLOW_MS = 1500;
 const TRAIL_FRAME_MS = 40;
 
 /**
- * Extra width (CSS px, both sides together) the glaze adds to the curb-to-curb bed. Bed edges sit
- * on the curb centre lines, so the bed alone already covers each curb's inner half; this pad nudges
- * the glaze a hair past the centre line and no further, leaving the outer half of every curb crisp.
+ * Trail glaze width adjustment (CSS px, both sides together) relative to the curb-to-curb center
+ * distance. Subtracting ~one curb thickness keeps the entire shiny ribbon strictly inside the
+ * asphalt lane between the two curbs; combined with drawing the trail BELOW all opaque curb
+ * layers, not a single curb pixel ever changes colour.
  */
-const WASH_PAD_PX: [number, number][] = [
+const BODY_PAD_PX: [number, number][] = [
   [12, 0],
-  [14, 0.5],
-  [15, 0.5],
-  [16.5, 1],
-  [18, 1.5],
-  [20, 2],
+  [14, -0.5],
+  [15, -1],
+  [16.5, -2],
+  [18, -3],
+  [20, -4],
 ];
-/** The halo's extra width over the bed: soft bloom that reaches over the inner half of each curb. */
+/** Soft halo bloom strictly contained behind the opaque curbs on the road bed. */
 const HALO_PAD_PX: [number, number][] = [
-  [12, 2],
-  [14, 3],
-  [15, 4],
-  [16.5, 5],
-  [18, 6],
-  [20, 8],
+  [12, 1],
+  [14, 0.5],
+  [15, 0],
+  [16.5, -0.5],
+  [18, -1],
+  [20, -1.5],
 ];
+
+export interface TrailPoint {
+  lon: number;
+  lat: number;
+  ts: number;
+  rw: number;
+  brk?: boolean;
+}
 
 /** Share of the fade window the trail holds at full strength before it starts to ease out. */
 export const TRAIL_HOLD = 0.45;
@@ -326,12 +335,11 @@ export class MapController {
   private trailLastPaint = 0;
   private readonly reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
   private readonly onVisibility = () => this.syncTrailAnim();
-  /** One road-bed line per block (cnn), lit as `v` = 1 once any of its curbs is checked. */
-  private beds: GeoJSON.FeatureCollection<GeoJSON.LineString> | null = null;
-  /** Blockface ids behind each bed, and the beds each blockface belongs to. */
-  private bedMembers: number[][] = [];
-  private bedOf = new Map<number, number[]>();
-  private bedsDirty = false;
+  /** Roadbed curb-to-curb width in metres per street CNN (for sizing the live trail). */
+  private bedWidthByCnn = new Map<string, number>();
+  /** Continuous driven breadcrumb trail behind the moving car arrow (drawn strictly BELOW curbs). */
+  private trailFc: GeoJSON.FeatureCollection<GeoJSON.LineString> = { type: 'FeatureCollection', features: [] };
+  private hasTrail = false;
 
   private destMarker: maplibregl.Marker | null = null;
   private gpsMarker: maplibregl.Marker | null = null;
@@ -503,9 +511,8 @@ export class MapController {
   }
 
   /**
-   * One road-bed line per block, down the middle between its L and R curbs and as wide as the
-   * gap between them, so the trail fills exactly the asphalt you drove. A block with a
-   * single mapped curb (or curbs that don't face each other) gets a narrow band on each curb.
+   * Compute each street block's curb-to-curb roadbed width (m) so the continuous live trail
+   * fills the asphalt lane cleanly between its two facing curbs without ever spilling onto them.
    */
   private buildBeds(bfs: RawBlockface[]): void {
     const byCnn = new Map<string, RawBlockface[]>();
@@ -514,47 +521,24 @@ export class MapController {
       if (g) g.push(bf);
       else byCnn.set(bf.cnn, [bf]);
     }
-    const features: GeoJSON.Feature<GeoJSON.LineString>[] = [];
-    this.bedMembers = [];
-    this.bedOf.clear();
-    const add = (coords: Pt[], widthM: number, members: number[]) => {
-      const i = features.length;
-      features.push({
-        type: 'Feature',
-        geometry: { type: 'LineString', coordinates: coords },
-        properties: { i, rw: Math.round(widthM * 10) / 10, ...this.bedState(members) },
-      });
-      this.bedMembers.push(members);
-      for (const id of members) {
-        const list = this.bedOf.get(id);
-        if (list) list.push(i);
-        else this.bedOf.set(id, [i]);
-      }
-    };
-    for (const group of byCnn.values()) {
+    this.bedWidthByCnn.clear();
+    for (const [cnn, group] of byCnn.entries()) {
       const l = group.find((b) => b.rl === 'L');
       const r = group.find((b) => b.rl === 'R');
       if (l && r) {
         const bed = streetBed(polyline(l.c), polyline(r.c));
         if (bed && bed.widthM >= 2.5 && bed.widthM <= 40) {
-          add(bed.line, bed.widthM, group.map((b) => b.id));
+          this.bedWidthByCnn.set(cnn, Math.round(bed.widthM * 10) / 10);
           continue;
         }
       }
-      for (const b of group) {
-        const pts = polyline(b.c);
-        if (pts.length >= 2) add(pts, LONE_CURB_BED_M, [b.id]);
-      }
+      this.bedWidthByCnn.set(cnn, LONE_CURB_BED_M + 3);
     }
-    this.beds = { type: 'FeatureCollection', features };
-    this.bedsDirty = true;
   }
 
-  /** A bed is lit (`v`) while any curb of its block is on the trail, at its freshest curb's `f`. */
-  private bedState(members: number[]): { v: 0 | 1; f: number } {
-    let f = 0;
-    for (const id of members) f = Math.max(f, this.seen.get(id) ?? 0);
-    return f > 0 ? { v: 1, f } : { v: 0, f: 1 };
+  public getRoadWidthM(cnn: string | null): number {
+    if (!cnn) return 9.5;
+    return this.bedWidthByCnn.get(cnn) ?? 9.5;
   }
 
   // ---------------------------------------------------------------- layers
@@ -592,8 +576,7 @@ export class MapController {
     this.map.addSource('curbs', { type: 'geojson', data: this.fc || empty, tolerance: 0.2, promoteId: 'id' });
     this.map.addSource('route', { type: 'geojson', data: empty });
     this.map.addSource('route-marks', { type: 'geojson', data: empty });
-    this.map.addSource('beds', { type: 'geojson', data: this.beds || empty, tolerance: 0.2, promoteId: 'i' });
-    if (this.beds) this.bedsDirty = false;
+    this.map.addSource('trail', { type: 'geojson', data: this.trailFc, tolerance: 0.15 });
 
     this.map.addLayer(
       {
@@ -608,6 +591,9 @@ export class MapController {
       { id: 'gps-acc', type: 'fill', source: 'gps-acc', paint: { 'fill-color': ink, 'fill-opacity': 0.07 } },
       below
     );
+
+    // Driven trail sits STRICTLY BELOW all curb layers so curb colours are 100% untouched.
+    this.addTrailLayers(below);
 
     const curbLine = (id: string, filter: ExpressionSpecification, paint: Record<string, unknown>, extra: Partial<LayerSpecification> = {}) =>
       this.map.addLayer(
@@ -640,29 +626,27 @@ export class MapController {
       'line-width': ['interpolate', ['linear'], ['zoom'], 12, 0.8, 15, 1.4, 17, 2.4],
       'line-opacity': t === 'dark' ? 0.55 : 0.7,
     });
-    // Mapped, but not for you: a calm, thin brick red. Thinner and quieter than any curb on the
-    // ramp, so the ones that work still lead the eye; red, so it never reads as missing data.
+    // Mapped, but not for you: a calm, thin brick red, premixed over the road colour at full
+    // opacity (1.0) so zero trail colour can ever bleed through from underneath.
     curbLine('curbs-muted', ['==', ['get', 'k'], 0], {
-      'line-color': UNAVAILABLE[t],
+      'line-color': mixHex(BASE[t].roadMinor, UNAVAILABLE[t], t === 'dark' ? 0.62 : 0.58),
       'line-width': ['interpolate', ['linear'], ['zoom'], 12, 0.5, 15, 1, 17, 1.8, 19, 2.5],
-      'line-opacity': t === 'dark' ? 0.62 : 0.58,
+      'line-opacity': 1,
     });
     curbLine('curbs-paid', ['==', ['get', 'k'], 3], {
       'line-color': PAID[t],
       'line-dasharray': [2, 1.5],
       'line-width': ['interpolate', ['linear'], ['zoom'], 12, 0.8, 15, 1.6, 17, 2.6, 19, 3.6],
-      'line-opacity': ['case', ['==', ['get', 'w'], 1], 0.75, 0.35],
+      'line-opacity': ['case', ['==', ['get', 'w'], 1], 1, 0.35],
     });
-    // Every curb on the ramp, driven or not: a checked curb keeps its exact colour, width and
-    // opacity. "Driven" is said only by the trail glazed over the road bed above.
+    // Every curb on the ramp sits ABOVE the trail at full opacity inside the walk radius:
+    // its colour never shifts by a single RGB value when you drive past it.
     curbLine(
       'curbs-ramp',
       ['==', ['get', 'k'], 4],
-      { 'line-color': this.rampExpr(), 'line-width': 2, 'line-opacity': 0.9 },
+      { 'line-color': this.rampExpr(), 'line-width': 2, 'line-opacity': 1 },
       { layout: { 'line-cap': 'butt', 'line-join': 'round', 'line-sort-key': ['get', 'x'] } } as Partial<LayerSpecification>
     );
-
-    this.addTrailLayers(below);
 
     // Selected curb: an ink casing around its own colour.
     curbLine(
@@ -826,13 +810,12 @@ export class MapController {
   }
 
   /**
-   * The driven trail, above the curbs and below the selection and the loop, bottom to top:
-   *   halo   soft bloom in the hue, a few px wider than the bed, so the glow laps onto the inner
-   *          half of both curbs and fades out before their outer edge
-   *   body   the coloured glass glaze over the asphalt and each curb's inner half
+   * The driven trail, strictly BELOW all curbs (above the basemap roadbed) so curbs keep 100% of
+   * their exact colour:
+   *   halo   soft inner bloom on the road asphalt behind the opaque curbs
+   *   body   the coloured glass glaze filling the road lane between the two curbs
    *   sheen  a narrow, softened highlight down the middle: the gloss that makes it read as shiny
    *   glint  a / b / c, Flow only: short bright dashes, cross-faded in turn so light travels
-   * Curbs are never touched: their colour, width and opacity stay exactly as on any other street.
    */
   private addTrailLayers(below: string | undefined): void {
     const color = (id: (typeof TRAIL_LAYERS)[number]) => this.trailLayerColor(id, this.trailColor);
@@ -843,8 +826,7 @@ export class MapController {
         {
           id,
           type: 'line',
-          source: 'beds',
-          filter: ['==', ['get', 'v'], 1],
+          source: 'trail',
           layout: { 'line-cap': 'butt', 'line-join': 'round', visibility: visible ? 'visible' : 'none' },
           // Animated values are set ~24×/s: no 300 ms default transition smearing them.
           paint: { ...paint, 'line-opacity-transition': instant, 'line-blur-transition': instant },
@@ -859,7 +841,7 @@ export class MapController {
     });
     layer('visited-body', {
       'line-color': color('visited-body'),
-      'line-width': this.bedWidth(WASH_PAD_PX),
+      'line-width': this.bedWidth(BODY_PAD_PX),
       'line-opacity': lv.body,
     });
     layer('visited-sheen', {
@@ -947,7 +929,7 @@ export class MapController {
     const want =
       this.ready &&
       this.trailEffect !== 'glow' &&
-      this.seen.size > 0 &&
+      this.hasTrail &&
       !document.hidden &&
       !this.reducedMotion.matches &&
       !!this.map.getLayer('visited-body');
@@ -1030,12 +1012,8 @@ export class MapController {
       ? [[12, bySp(0.8, 1.4, 2)], [14.5, bySp(1.4, 2.8, 4.4)], [16.5, bySp(2.2, 4.2, 6.4)], [19, bySp(3.4, 6, 9)]]
       : [[12, byX(0.8, 1.3 * k, 1.7 * k)], [14.5, byX(1.4, 2.5 * k, 3.1 * k)], [16.5, byX(2.3, 3.8 * k, 4.6 * k)], [19, byX(3.4, 5.6 * k, 6.6 * k)]];
     const width = ['interpolate', ['linear'], ['zoom'], ...stopsAt.flat()] as unknown as ExpressionSpecification;
-    const targetMode = this.heat?.targetHours != null;
-    // Even the shortest qualifying stay stays clearly brighter than the muted red beside it.
-    const base: ExpressionSpecification = targetMode
-      ? ['interpolate', ['linear'], ['get', 'x'], TARGET_START, 0.88, 0.6, 0.96]
-      : ['interpolate', ['linear'], ['get', 'x'], 0, this.theme === 'dark' ? 0.72 : 0.76, 0.2, 0.86, 0.45, 0.95];
-    const opacity: ExpressionSpecification = ['*', base, ['case', ['==', ['get', 'w'], 1], 1, 0.3]];
+    // Full opacity inside the walk radius so zero trail glow can bleed through from underneath.
+    const opacity: ExpressionSpecification = ['case', ['==', ['get', 'w'], 1], 1, 0.3];
     this.map.setPaintProperty('curbs-ramp', 'line-color', this.rampExpr());
     this.map.setPaintProperty('curbs-ramp', 'line-width', width);
     this.map.setPaintProperty('curbs-ramp', 'line-opacity', opacity);
@@ -1079,11 +1057,6 @@ export class MapController {
   private pushCurbs(): void {
     if (!this.ready || !this.fc) return;
     (this.map.getSource('curbs') as GeoJSONSource | undefined)?.setData(this.fc);
-    // Beds only change shape with the dataset; their `v` travels as diffs (setSeen).
-    if (this.beds && this.bedsDirty) {
-      (this.map.getSource('beds') as GeoJSONSource | undefined)?.setData(this.beds);
-      this.bedsDirty = false;
-    }
   }
 
   public setSelected(id: number | null): void {
@@ -1254,9 +1227,7 @@ export class MapController {
     for (const [id, f] of trail) if (f > 0) next.set(id, Math.max(0.05, Math.round(Math.min(1, f) * 20) / 20));
     type Diff = { id: number; addOrUpdateProperties: { key: string; value: number }[] };
     const update: Diff[] = [];
-    const touchedBeds = new Set<number>();
     const setCurb = (id: number, v: 0 | 1, f: number) => {
-      for (const b of this.bedOf.get(id) ?? []) touchedBeds.add(b);
       const i = this.featureIdx.get(id);
       if (i === undefined || !this.fc) return;
       const p = this.fc.features[i].properties as Record<string, unknown>;
@@ -1273,33 +1244,70 @@ export class MapController {
     for (const id of this.seen.keys()) if (!next.has(id)) setCurb(id, 0, 1);
     for (const [id, f] of next) if (this.seen.get(id) !== f) setCurb(id, 1, f);
     this.seen = next;
-    this.syncTrailAnim();
-    const bedUpdate: Diff[] = [];
-    for (const b of touchedBeds) {
-      const p = this.beds?.features[b]?.properties as Record<string, unknown> | undefined;
-      if (!p) continue;
-      const { v, f } = this.bedState(this.bedMembers[b]);
-      if (p.v === v && p.f === f) continue;
-      p.v = v;
-      p.f = f;
-      bedUpdate.push({
-        id: b,
-        addOrUpdateProperties: [
-          { key: 'v', value: v },
-          { key: 'f', value: f },
-        ],
-      });
-    }
-    // Not ready: the next style load pushes the whole collection, `v` & `f` included.
-    if (!this.ready && bedUpdate.length) this.bedsDirty = true;
-    if ((!update.length && !bedUpdate.length) || !this.ready) return;
+    if (!update.length || !this.ready) return;
     try {
-      if (update.length) (this.map.getSource('curbs') as GeoJSONSource | undefined)?.updateData({ update });
-      if (bedUpdate.length) (this.map.getSource('beds') as GeoJSONSource | undefined)?.updateData({ update: bedUpdate });
+      (this.map.getSource('curbs') as GeoJSONSource | undefined)?.updateData({ update });
     } catch {
-      this.bedsDirty = true;
       this.pushCurbs();
     }
+  }
+
+  /**
+   * Update the continuous driven trail behind the car arrow. Contiguous segments sharing the
+   * same quantized fade factor `f` (0.05 steps) and street width merge into one smooth polyline
+   * with zero joint seams; each segment fades individually along the late-fade curve.
+   */
+  public setTrail(points: TrailPoint[], fadeMs: number, now: number): void {
+    const features: GeoJSON.Feature<GeoJSON.LineString>[] = [];
+    let curCoords: Pt[] | null = null;
+    let curF = -1;
+    let curRw = -1;
+
+    const flush = () => {
+      if (curCoords && curCoords.length >= 2) {
+        features.push({
+          type: 'Feature',
+          geometry: { type: 'LineString', coordinates: curCoords },
+          properties: { rw: curRw, f: curF },
+        });
+      }
+      curCoords = null;
+      curF = -1;
+      curRw = -1;
+    };
+
+    for (let i = 1; i < points.length; i++) {
+      const a = points[i - 1];
+      const b = points[i];
+      if (b.brk || distM([a.lon, a.lat], [b.lon, b.lat]) > 90) {
+        flush();
+        continue;
+      }
+      const rawF = trailOpacityFactor(now - b.ts, fadeMs);
+      if (rawF <= 0) {
+        flush();
+        continue;
+      }
+      const f = Math.max(0.05, Math.round(rawF * 20) / 20);
+      const rw = Math.round(Math.max(4, Math.min(24, b.rw)) * 2) / 2;
+      if (curCoords && curF === f && curRw === rw) {
+        curCoords.push([b.lon, b.lat]);
+      } else {
+        flush();
+        curF = f;
+        curRw = rw;
+        curCoords = [
+          [a.lon, a.lat],
+          [b.lon, b.lat],
+        ];
+      }
+    }
+    flush();
+
+    this.trailFc = { type: 'FeatureCollection', features };
+    this.hasTrail = features.length > 0;
+    if (this.ready) (this.map.getSource('trail') as GeoJSONSource | undefined)?.setData(this.trailFc);
+    this.syncTrailAnim();
   }
 
   public setParkedCar(rec: ParkedRecord | null): void {

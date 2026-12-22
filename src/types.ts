@@ -172,6 +172,9 @@ export type TrailColor = 'blue' | 'violet' | 'magenta' | 'cyan';
  */
 export type TrailEffect = 'glow' | 'shimmer' | 'flow';
 
+/** A single breadcrumb sample along the live driven trail: [lon, lat, tsMs, roadWidthM, breakFlag]. */
+export type TrailSample = [number, number, number, number, 0 | 1];
+
 /** A live parking search: the cruising loop re-plans from the car and skips curbs it already checked. */
 export interface SearchSession {
   active: true;
@@ -180,6 +183,8 @@ export interface SearchSession {
   lastFixMs: number;
   /** [blockfaceId, epoch ms the car drove past it] */
   visited: [number, number][];
+  /** Continuous driven breadcrumb trail behind the car arrow (display only, decoupled from visited blocks). */
+  trail?: TrailSample[];
 }
 
 export interface CruisingRoute {

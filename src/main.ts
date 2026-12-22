@@ -10,7 +10,7 @@ import {
   getSfDateParts,
   haversineMeters,
 } from './parkingEngine';
-import { MapController, TRAIL_HOLD, TRAIL_PALETTE, trailOpacityFactor } from './mapController';
+import { MapController, TRAIL_HOLD, TRAIL_PALETTE, trailOpacityFactor, type TrailPoint } from './mapController';
 import { SfGeocoder, type SearchSuggestion } from './geocoder';
 import { CruisingRouter, type CruisingTurnStep, type DemoEdgeInfo, type DetailedCruisingRoute, type TurnIntent } from './cruisingRouter';
 import {
@@ -151,13 +151,26 @@ let lastPlanAt = 0;
  * since Start (or Reset) and is persisted, so a reload mid-drive keeps them.
  */
 const sessionVisitedBfMs = new Map<number, number>();
+/** Continuous real-time driven trail behind the car arrow (decoupled from block-level visited flips). */
+let trailPoints: TrailPoint[] = [];
+let liveTrailTip: TrailPoint | null = null;
+const TRAIL_MAX_POINTS = 1500;
 /** The live parking search (MPC): Start → record curbs, re-plan from the car → End / I parked here / 30 min idle. */
-let search: Omit<SearchSession, 'visited' | 'active'> | null = null;
+let search: Omit<SearchSession, 'visited' | 'trail' | 'active'> | null = null;
 {
   const saved = loadSearchSession();
   if (saved) {
     search = { startedAtMs: saved.startedAtMs, lastFixMs: saved.lastFixMs };
     for (const [id, at] of saved.visited) sessionVisitedBfMs.set(id, at);
+    if (Array.isArray(saved.trail)) {
+      trailPoints = saved.trail.map(([lon, lat, ts, rw, brk]) => ({
+        lon,
+        lat,
+        ts,
+        rw,
+        ...(brk ? { brk: true } : {}),
+      }));
+    }
   }
 }
 /** The loop on screen was planned from live GPS (else from the destination). */
@@ -1152,7 +1165,10 @@ let searchSavedAt = 0;
 function persistSearch(): void {
   if (!search) return;
   searchSavedAt = Date.now();
-  saveSearchSession({ active: true, ...search, visited: [...sessionVisitedBfMs] });
+  const compactTrail = trailPoints
+    .slice(-600)
+    .map((p) => [Math.round(p.lon * 1e6) / 1e6, Math.round(p.lat * 1e6) / 1e6, p.ts, p.rw, p.brk ? 1 : 0] as [number, number, number, number, 0 | 1]);
+  saveSearchSession({ active: true, ...search, visited: [...sessionVisitedBfMs], trail: compactTrail });
 }
 
 /** Start: driving view, live GPS, screen on; from now on every curb passed is recorded and the loop re-plans. */
@@ -1161,10 +1177,13 @@ function startSearch(): void {
   const now = Date.now();
   search = { startedAtMs: now, lastFixMs: now };
   sessionVisitedBfMs.clear();
+  trailPoints = [];
+  liveTrailTip = null;
   curbProgress.clear();
   currentSnappedCnn = null;
   persistSearch();
   pushSeen();
+  pushTrail();
   loopOpen = false;
   sizeBeforeLoop = null;
   if (!headingUp) setDriving(true, true);
@@ -1185,9 +1204,12 @@ function endSearch(msg: string | null): void {
   search = null;
   clearSearchSession();
   sessionVisitedBfMs.clear();
+  trailPoints = [];
+  liveTrailTip = null;
   curbProgress.clear();
   currentSnappedCnn = null;
   pushSeen();
+  pushTrail();
   route = null;
   loopOpen = false;
   restoreSizeAfterLoop();
@@ -1205,10 +1227,13 @@ function resetSearch(): void {
   if (!search) return;
   const n = sessionVisitedBfMs.size;
   sessionVisitedBfMs.clear();
+  trailPoints = [];
+  liveTrailTip = null;
   curbProgress.clear();
   search.lastFixMs = Date.now();
   persistSearch();
   pushSeen();
+  pushTrail();
   planLoop(false);
   toast(n ? `Cleared ${n} checked curbs. Fresh loop from here.` : 'Fresh loop from here');
 }
@@ -1910,6 +1935,7 @@ function openSettings(): void {
             settings.trailFadeMin = n;
             saveSettings(settings);
             pushSeen();
+            pushTrail();
           }
           openSettings();
         })
@@ -2111,6 +2137,10 @@ function onFix(pos: GeolocationPosition): void {
     return;
   }
   if (first) syncGpsUi();
+
+  // Immediately grow the continuous visual trail directly behind the moving arrow
+  // (decoupled from the algorithm's block-level visited check in recordPassed).
+  if (search || demo || moving) appendTrailFix(lon, lat, Date.now());
 
   const newCurb = moving && heading !== null ? recordPassed(lon, lat, heading) : false;
   if (search) {
@@ -2337,11 +2367,88 @@ function pruneVisited(): void {
 const trailFadeMs = () => (settings.trailFadeMin === 0 ? Infinity : settings.trailFadeMin * 60_000);
 
 let seenTimer = 0;
+let trailTimer = 0;
+
 /**
- * Paint the driven trail: every passed curb at its late-fade strength (trailOpacityFactor).
- * Display only: the router keeps skipping checked curbs for recheckCooldownMin, whatever the
- * trail shows. The timer only runs while a curb is mid-fade: it sleeps through each curb's
- * hold, ticks every 15 s through the tail, and stops once the trail is gone or with fade Off.
+ * Append a real-time breadcrumb sample right behind the car arrow. Snaps cleanly to the road
+ * centerline when on a street so the shiny ribbon fills the asphalt lane smoothly, and breaks
+ * the stroke on >80 m teleports (e.g. placing the demo car elsewhere).
+ */
+function appendTrailFix(lon: number, lat: number, now: number): void {
+  let px = lon;
+  let py = lat;
+  let rw = 9.5;
+  const snap = router.snapToEdge(lon, lat);
+  if (snap && haversineMeters(lon, lat, snap.lon, snap.lat) <= 18) {
+    px = snap.lon;
+    py = snap.lat;
+    rw = mapCtrl.getRoadWidthM(snap.edge.cnn);
+  }
+
+  if (trailPoints.length === 0) {
+    trailPoints.push({ lon: px, lat: py, ts: now, rw });
+    liveTrailTip = null;
+    pushTrail();
+    return;
+  }
+
+  const last = trailPoints[trailPoints.length - 1];
+  const d = haversineMeters(last.lon, last.lat, px, py);
+  if (d > 80) {
+    trailPoints.push({ lon: px, lat: py, ts: now, rw, brk: true });
+    liveTrailTip = null;
+    pushTrail();
+    return;
+  }
+  if (d >= 2.5) {
+    trailPoints.push({ lon: px, lat: py, ts: now, rw });
+    if (trailPoints.length > TRAIL_MAX_POINTS) trailPoints.splice(0, trailPoints.length - TRAIL_MAX_POINTS);
+    liveTrailTip = null;
+    pushTrail();
+  } else if (d >= 0.4) {
+    liveTrailTip = { lon: px, lat: py, ts: now, rw };
+    pushTrail();
+  }
+}
+
+/**
+ * Push the continuous driven trail to the map with per-segment late-fade (`trailOpacityFactor`).
+ * Sleeps through the 45% hold window, ticks every 15s while any tail segment is fading, and
+ * stops when the trail is empty or fade is Off.
+ */
+function pushTrail(): void {
+  const now = Date.now();
+  const fadeMs = trailFadeMs();
+  if (Number.isFinite(fadeMs) && trailPoints.length > 0) {
+    // Prune fully expired leading segments (keep 1 predecessor if the next point is still alive)
+    let firstAlive = 0;
+    while (firstAlive < trailPoints.length && trailOpacityFactor(now - trailPoints[firstAlive].ts, fadeMs) <= 0) {
+      firstAlive++;
+    }
+    if (firstAlive > 1) trailPoints.splice(0, firstAlive - 1);
+    else if (firstAlive === trailPoints.length) trailPoints = [];
+  }
+
+  const pts = liveTrailTip ? [...trailPoints, liveTrailTip] : trailPoints;
+  mapCtrl.setTrail(pts, fadeMs, now);
+  syncCheckedKey();
+
+  clearTimeout(trailTimer);
+  let wakeAt = Infinity;
+  if (Number.isFinite(fadeMs)) {
+    for (let i = 1; i < pts.length; i++) {
+      const at = pts[i].ts;
+      if (trailOpacityFactor(now - at, fadeMs) <= 0) continue;
+      const holdEnd = at + TRAIL_HOLD * fadeMs;
+      wakeAt = Math.min(wakeAt, now < holdEnd ? holdEnd : now + TRAIL_TICK_MS, at + fadeMs);
+    }
+  }
+  trailTimer = Number.isFinite(wakeAt) ? window.setTimeout(pushTrail, Math.max(200, wakeAt - now + 50)) : 0;
+}
+
+/**
+ * Push algorithm-visited curbs (used to hide redundant duration labels on checked blocks).
+ * The visual trail itself is driven continuously by `pushTrail()`.
  */
 function pushSeen(): void {
   const now = Date.now();
@@ -2350,7 +2457,7 @@ function pushSeen(): void {
   let wakeAt = Infinity;
   for (const [id, at] of sessionVisitedBfMs) {
     const f = trailOpacityFactor(now - at, fadeMs);
-    if (f <= 0) continue; // faded out: the curb reads as fresh again
+    if (f <= 0) continue;
     trail.set(id, f);
     if (Number.isFinite(fadeMs)) {
       const holdEnd = at + TRAIL_HOLD * fadeMs;
@@ -2548,10 +2655,17 @@ function placeDemoCarAt(lon: number, lat: number, resetChecked = false): void {
     const now = Date.now();
     search = { startedAtMs: now, lastFixMs: now };
     sessionVisitedBfMs.clear();
+    trailPoints = [];
+    liveTrailTip = null;
     curbProgress.clear();
     currentSnappedCnn = null;
     persistSearch();
     pushSeen();
+    pushTrail();
+  } else if (trailPoints.length > 0) {
+    // Clean stroke break when manually teleporting the demo car to another street
+    trailPoints.push({ lon: snap.lon, lat: snap.lat, ts: Date.now(), rw: mapCtrl.getRoadWidthM(snap.edge.cnn), brk: true });
+    liveTrailTip = null;
   }
   gps = null;
   gpsAnchor = null;
@@ -2815,6 +2929,7 @@ function resumeSearch(): void {
     return;
   }
   pushSeen();
+  pushTrail();
   setDriving(true, true);
   planLoop(false);
   render();
