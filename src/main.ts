@@ -1499,8 +1499,9 @@ function bindSheetGestures(): void {
     }
     render();
   };
-  // The loop strip shares the head: its buttons and panel are controls, not a drag handle.
-  const isControl = (t: EventTarget | null) => !!(t as Element | null)?.closest?.('#loop-strip button, #loop-strip .ls-panel');
+  // The loop strip and demo dock share the head: their buttons and panels are controls, not a drag handle.
+  const isControl = (t: EventTarget | null) =>
+    !!(t as Element | null)?.closest?.('#loop-strip button, #loop-strip .ls-panel, #demo-pill');
   sheetHead.addEventListener('touchstart', (e) => !isControl(e.target) && begin(e.touches[0].clientY), { passive: true });
   sheetHead.addEventListener('touchmove', (e) => move(e.touches[0].clientY), { passive: true });
   sheetHead.addEventListener('touchend', end);
@@ -2839,7 +2840,10 @@ async function init(): Promise<void> {
     placeDemoCarAt(e.lngLat.lng, e.lngLat.lat, !demo.edge);
   });
 
+  demoPill.addEventListener('touchstart', (e) => e.stopPropagation(), { passive: true });
+  demoPill.addEventListener('mousedown', (e) => e.stopPropagation());
   demoPill.addEventListener('click', (e) => {
+    e.stopPropagation();
     const b = (e.target as Element).closest<HTMLElement>('[data-demo]');
     if (!b || !demo) return;
     const act = b.dataset.demo;
@@ -2958,6 +2962,30 @@ async function init(): Promise<void> {
     } else if (settings.permits.length && zones.get(settings.permits[0])) {
       const z = zones.get(settings.permits[0])!;
       mapCtrl.flyTo(z.lon, z.lat, 15, undefined, 0);
+    }
+
+    // Wait for non-blocking main stylesheet (if still loading) before revealing the app — zero FOUC
+    const pendingCss = [...document.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"][media="print"]')];
+    if (pendingCss.length) {
+      await Promise.race([
+        Promise.all(
+          pendingCss.map(
+            (lnk) =>
+              new Promise<void>((res) => {
+                if (lnk.media === 'all' || lnk.sheet) {
+                  lnk.media = 'all';
+                  res();
+                  return;
+                }
+                lnk.addEventListener('load', () => { lnk.media = 'all'; res(); }, { once: true });
+                lnk.addEventListener('error', () => res(), { once: true });
+              })
+          )
+        ),
+        new Promise<void>((res) => setTimeout(res, 4000)),
+      ]);
+      measureSafe();
+      layoutSheet();
     }
 
     boot.classList.add('done');

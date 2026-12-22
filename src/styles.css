@@ -295,6 +295,7 @@ p {
   letter-spacing: -0.02em;
 }
 .boot-bar {
+  position: relative;
   width: 140px;
   height: 5px;
   border-radius: 3px;
@@ -303,17 +304,12 @@ p {
 }
 .boot-bar i {
   display: block;
-  height: 100%;
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 46%;
+  border-radius: 3px;
   background: var(--ramp);
-  animation: boot-fill 1.8s var(--ease) both;
-}
-@keyframes boot-fill {
-  from {
-    clip-path: inset(0 100% 0 0);
-  }
-  to {
-    clip-path: inset(0 0 0 0);
-  }
+  animation: boot-slide 1.15s ease-in-out infinite;
 }
 .boot-note {
   font-size: 13px;
