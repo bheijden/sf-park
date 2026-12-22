@@ -32,7 +32,6 @@
   --unavail: oklch(0.66 0.085 20);
   --nodata: #b9bec2;
   --paid: #9c9384;
-  --checked: oklch(0.56 0.035 242);
   --ramp: linear-gradient(
     90deg,
     oklch(0.7 0.15 34),
@@ -63,7 +62,6 @@
   --unavail: oklch(0.5 0.085 22);
   --nodata: #4a5157;
   --paid: #8c8577;
-  --checked: oklch(0.7 0.03 238);
   --ramp: linear-gradient(
     90deg,
     oklch(0.64 0.15 36),
@@ -359,27 +357,27 @@ p {
 .toast {
   pointer-events: none;
 }
-.demo-pill {
+.demo-dock {
+  display: flex;
   flex-direction: column;
   align-items: stretch;
-  border-radius: 18px;
-  padding: 6px 8px;
-  gap: 6px;
-  max-width: calc(100% - 20px);
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--hair);
+  gap: 7px;
   font-size: 13px;
 }
 .demo-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
+  gap: 8px;
 }
 .demo-tag {
-  font-weight: 700;
+  font-weight: 600;
   letter-spacing: -0.01em;
   color: var(--ink);
   white-space: nowrap;
-  padding: 0 4px;
 }
 .demo-speed {
   display: inline-flex;
@@ -390,9 +388,9 @@ p {
   padding: 2px;
 }
 .demo-mph {
-  min-width: 48px;
+  min-width: 52px;
   text-align: center;
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
   color: var(--ink);
@@ -402,12 +400,12 @@ p {
   align-items: center;
   justify-content: center;
   gap: 4px;
-  height: 30px;
-  padding: 0 10px;
+  height: 34px;
+  padding: 0 12px;
   border-radius: 999px;
   background: var(--fill);
   color: var(--ink);
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 600;
   white-space: nowrap;
 }
@@ -416,35 +414,35 @@ p {
   color: var(--on-ink);
 }
 .demo-btn.icon {
-  width: 28px;
-  height: 28px;
+  width: 34px;
+  height: 34px;
   padding: 0;
 }
 .demo-btn.spd {
-  width: 26px;
-  height: 26px;
+  width: 30px;
+  height: 30px;
   padding: 0;
   background: var(--paper);
-  font-size: 15px;
+  font-size: 16px;
   font-weight: 700;
   line-height: 1;
 }
 .demo-turns {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
-  gap: 5px;
+  gap: 6px;
 }
 .demo-turn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 3px;
-  height: 32px;
+  gap: 4px;
+  height: 38px;
   padding: 0 8px;
-  border-radius: 10px;
+  border-radius: 12px;
   background: var(--fill);
   color: var(--ink);
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 600;
 }
 .demo-turn.on {
@@ -632,12 +630,15 @@ p {
 .gk-paid {
   background: repeating-linear-gradient(90deg, var(--paid) 0 5px, transparent 5px 8px);
 }
-/* Checked this drive: the map's thin slate dashes, crossed off. Only shown during a search. */
+/* Checked this drive: like the map, the ramp kept but hollowed out (a 1.5 px outline around an
+   empty middle). Only shown during a search. */
 .gk i.gk-checked {
-  height: 3px;
-  margin: 1.5px 0;
-  border-radius: 0;
-  background: repeating-linear-gradient(90deg, var(--checked) 0 4px, transparent 4px 7px);
+  box-sizing: border-box;
+  padding: 1.5px;
+  background: var(--ramp);
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
 }
 .gk.on {
   color: var(--ink);
@@ -1813,15 +1814,14 @@ p {
   border-radius: 3px;
   background: var(--ink);
 }
+/* One solid line in three steps, as on the map (ROUTE_STEP in mapController.ts). */
 .ph-1 .ph-swatch {
   height: 3px;
-  opacity: 0.62;
+  opacity: 0.66;
 }
 .ph-2 .ph-swatch {
   height: 2px;
-  border-radius: 0;
-  opacity: 0.55;
-  background: repeating-linear-gradient(90deg, var(--ink) 0 5px, transparent 5px 9px);
+  opacity: 0.46;
 }
 .ph-when {
   padding-top: 2px;

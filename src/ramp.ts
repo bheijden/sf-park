@@ -127,20 +127,8 @@ export const UNAVAILABLE: Record<ResolvedTheme, string> = {
   light: labToHex(lchToLab(UNAVAILABLE_LCH.light)),
 };
 
-/**
- * Already checked in this drive: the curb drops its time colour (it no longer advertises
- * anything) and becomes a thin, dashed, cool slate, as if crossed off. Cool so it never
- * reads as the warm ramp, the warm grey of paid meters, or the brick red of "not for you";
- * lighter (dark) / darker (light) than the no-data grey so it never reads as missing.
- */
-const CHECKED_LCH: Record<ResolvedTheme, Lch> = {
-  dark: [0.7, 0.03, 238],
-  light: [0.56, 0.035, 242],
-};
-export const CHECKED: Record<ResolvedTheme, string> = {
-  dark: labToHex(lchToLab(CHECKED_LCH.dark)),
-  light: labToHex(lchToLab(CHECKED_LCH.light)),
-};
+// Curbs already checked on a drive get no colour of their own: they keep their place on the
+// ramp and are drawn hollow (see 'curbs-seen' in mapController.ts), so time is never hidden.
 
 /** No SFMTA data, a median, a park road: thin neutral grey, because we don't know. */
 export const NO_DATA: Record<ResolvedTheme, string> = {

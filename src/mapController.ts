@@ -8,7 +8,7 @@ import maplibregl, {
 import 'maplibre-gl/dist/maplibre-gl.css';
 import type { EvalResult, ParkedRecord, ParkingDataset } from './types';
 import type { DetailedCruisingRoute } from './cruisingRouter';
-import { CHECKED, NO_DATA, PAID, TARGET_START, UNAVAILABLE, curbRole, rampMapStops, rampX, type RampScale, type ResolvedTheme } from './ramp';
+import { NO_DATA, PAID, TARGET_START, UNAVAILABLE, curbRole, rampMapStops, rampX, type RampScale, type ResolvedTheme } from './ramp';
 import { durationShort } from './time';
 
 const STYLE_URL: Record<ResolvedTheme, string> = {
@@ -45,6 +45,32 @@ const BASE: Record<ResolvedTheme, Record<string, string>> = {
 };
 
 const INK: Record<ResolvedTheme, string> = { dark: '#EDEFEC', light: '#1B1F22' };
+
+/** Mix two #RRGGBB colours: t = 0 gives a, t = 1 gives b. */
+function mixHex(a: string, b: string, t: number): string {
+  const ch = (h: string, i: number) => parseInt(h.slice(i, i + 2), 16);
+  let out = '#';
+  for (const i of [1, 3, 5]) out += Math.round(ch(a, i) + (ch(b, i) - ch(a, i)) * t).toString(16).padStart(2, '0');
+  return out.toUpperCase();
+}
+
+/**
+ * The planned loop, three steps of one solid ink line. Near is bold, later is slimmer and sinks
+ * toward the road tone. Each step is an opaque mix rather than a line-opacity, so a stretch the
+ * loop drives twice never doubles up darker. Widths keep the line inside the roadbed at driving
+ * zoom (curbs ~10 px apart at z16.5), so it never covers the colour of the curbs beside it.
+ * The Loop details swatches (.ph-swatch in styles.css) mirror these numbers.
+ */
+const ROUTE_STEP = [
+  { width: 1, ink: 1 },
+  { width: 0.62, ink: 0.66 },
+  { width: 0.46, ink: 0.46 },
+] as const;
+const ROUTE_WIDTH: [zoom: number, px: number][] = [
+  [13, 2.2],
+  [16.5, 3.6],
+  [19, 6],
+];
 type Pad = { top: number; bottom: number; left: number; right: number };
 const LABEL_FONT = ['Montserrat SemiBold', 'Open Sans Bold', 'Noto Sans Regular', 'Noto Sans CJK JP Regular'];
 
@@ -388,13 +414,15 @@ export class MapController {
       'line-width': ['interpolate', ['linear'], ['zoom'], 12, 0.8, 15, 1.6, 17, 2.6, 19, 3.6],
       'line-opacity': ['case', ['==', ['get', 'w'], 1], 0.75, 0.35],
     });
-    // Checked curbs: drawn below the fresh ones and never the same feature (v splits them),
-    // so the dashes stay crisp. Width and opacity are set in applyPaint().
+    // Checked curbs keep their own time colour but are drawn hollow: two hairlines in that
+    // colour with the street showing through. Filled = still to look at, hollow = looked at.
+    // Per curb, so on a two-way street only the side you drove past goes hollow. Widths are
+    // set in applyPaint().
     curbLine(
       'curbs-seen',
       ['all', ['==', ['get', 'k'], 4], ['==', ['get', 'v'], 1]],
-      // Long dashes survive the foreshortening of the tilted driving view.
-      { 'line-color': CHECKED[t], 'line-width': 1.4, 'line-opacity': 0.85, 'line-dasharray': [3, 2] }
+      { 'line-color': this.rampExpr(), 'line-width': 1.2, 'line-gap-width': 2, 'line-opacity': 0.9 },
+      { layout: { 'line-cap': 'butt', 'line-join': 'round', 'line-sort-key': ['get', 'x'] } } as Partial<LayerSpecification>
     );
     curbLine(
       'curbs-ramp',
@@ -420,86 +448,46 @@ export class MapController {
       { layout: { 'line-cap': 'round', 'line-join': 'round' } } as Partial<LayerSpecification>
     );
 
-    // Experimental cruising loop, in three phases drawn in ink only (colour stays reserved for time):
-    //   0–5 min  bold solid line with arrows cut into it: drive this first
-    //   5–12 min medium line, quieter arrows
-    //   12+ min  thin dashes: the outer ring and the re-sweep, for later
-    const phase = (n: number): ExpressionSpecification => ['==', ['get', 'ph'], n];
-    const routeLine = (id: string, filter: ExpressionSpecification, paint: Record<string, unknown>, cap: 'round' | 'butt' = 'round') =>
+    // The planned loop: one solid ink line in three steps (see ROUTE_STEP). No dashes, no
+    // arrows: the car's own arrow, the line thinning away from it and the turn cue in the bar
+    // give the direction. Colour stays reserved for time.
+    const routeW = (k: number, add = 0): ExpressionSpecification =>
+      ['interpolate', ['linear'], ['zoom'], ...ROUTE_WIDTH.flatMap(([z, w]) => [z, w * k + add])] as unknown as ExpressionSpecification;
+    const routeLine = (id: string, ph: number, paint: Record<string, unknown>) =>
       this.map.addLayer(
-        { id, type: 'line', source: 'route', filter, layout: { 'line-cap': cap, 'line-join': 'round' }, paint } as LayerSpecification,
+        {
+          id,
+          type: 'line',
+          source: 'route',
+          filter: ['==', ['get', 'ph'], ph],
+          layout: { 'line-cap': 'round', 'line-join': 'round' },
+          paint,
+        } as LayerSpecification,
         below
       );
-    routeLine(
-      'route-p3',
-      phase(2),
-      {
-        'line-color': ink,
-        'line-width': ['interpolate', ['linear'], ['zoom'], 13, 1.2, 17, 2.4],
-        'line-opacity': t === 'dark' ? 0.6 : 0.62,
-        'line-dasharray': [2, 2.2],
-      },
-      'butt'
-    );
-    routeLine('route-p2-case', phase(1), {
-      'line-color': BASE[t].halo,
-      'line-width': ['interpolate', ['linear'], ['zoom'], 13, 3.4, 17, 7.4],
-      'line-opacity': 0.7,
-    });
-    routeLine('route-p2', phase(1), {
-      'line-color': ink,
-      'line-width': ['interpolate', ['linear'], ['zoom'], 13, 1.8, 17, 4],
-      'line-opacity': t === 'dark' ? 0.78 : 0.72,
-    });
-    routeLine('route-p1-case', phase(0), {
-      'line-color': BASE[t].halo,
-      'line-width': ['interpolate', ['linear'], ['zoom'], 13, 4.6, 17, 10],
-      'line-opacity': 0.85,
-    });
-    routeLine('route-p1', phase(0), {
-      'line-color': ink,
-      'line-width': ['interpolate', ['linear'], ['zoom'], 13, 2.6, 17, 6.4],
-    });
-    this.addRouteImages(ink, BASE[t].halo);
-    const arrows = (id: string, filter: ExpressionSpecification, image: string, spacing: number, size: [number, number], opacity: number) =>
-      this.map.addLayer({
-        id,
-        type: 'symbol',
-        source: 'route',
-        filter,
-        layout: {
-          'symbol-placement': 'line',
-          'symbol-spacing': spacing,
-          'icon-image': image,
-          'icon-size': ['interpolate', ['linear'], ['zoom'], 13, size[0], 17, size[1]],
-          'icon-rotation-alignment': 'map',
-          'icon-pitch-alignment': 'map',
-          'icon-allow-overlap': true,
-          'icon-ignore-placement': true,
-        },
-        paint: { 'icon-opacity': opacity },
-      });
-    arrows('route-arrows-p3', phase(2), 'chevron', 150, [0.4, 0.62], 0.5);
-    arrows('route-arrows-p2', phase(1), 'chevron', 110, [0.45, 0.72], 0.72);
-    arrows('route-arrows-p1', phase(0), 'chevron-cut', 56, [0.55, 1], 1);
-    // Where each later phase begins: a small ink tick and its minute mark.
+    // Later steps first, so where the loop re-sweeps an early street the near step wins.
+    for (const ph of [2, 1] as const) {
+      const s = ROUTE_STEP[ph];
+      routeLine(`route-p${ph}`, ph, { 'line-color': mixHex(BASE[t].roadMinor, ink, s.ink), 'line-width': routeW(s.width) });
+    }
+    // Only the next few minutes get a hairline casing, so they lift cleanly off the road.
+    routeLine('route-p0-case', 0, { 'line-color': BASE[t].halo, 'line-width': routeW(1, 2), 'line-opacity': 0.9 });
+    routeLine('route-p0', 0, { 'line-color': ink, 'line-width': routeW(1) });
+    // Where each later step begins: just its minute, small and quiet, and only on the flat map.
     this.map.addLayer({
       id: 'route-marks',
       type: 'symbol',
       source: 'route-marks',
+      minzoom: 14,
       layout: {
-        'icon-image': 'route-tick',
-        'icon-size': ['interpolate', ['linear'], ['zoom'], 13, 0.7, 17, 1],
-        'icon-allow-overlap': true,
         'text-field': ['get', 'text'],
         'text-font': LABEL_FONT,
-        'text-size': 11,
+        'text-size': 10.5,
         'text-anchor': 'left',
-        'text-offset': [0.9, 0],
-        'text-allow-overlap': true,
-        'text-optional': true,
+        'text-offset': [0.7, 0],
+        'text-padding': 4,
       },
-      paint: { 'text-color': ink, 'text-halo-color': BASE[t].halo, 'text-halo-width': 2 },
+      paint: { 'text-color': t === 'dark' ? '#A0A8AE' : '#5A636A', 'text-halo-color': BASE[t].halo, 'text-halo-width': 2 },
     });
 
     // Relative durations written on the curbs when close in.
@@ -548,51 +536,6 @@ export class MapController {
     if (this.gps) this.drawAccuracy();
   }
 
-  private addRouteImages(ink: string, halo: string): void {
-    const draw = (name: string, size: number, paint: (g: CanvasRenderingContext2D) => void) => {
-      if (this.map.hasImage(name)) this.map.removeImage(name);
-      const c = document.createElement('canvas');
-      c.width = size;
-      c.height = size;
-      const g = c.getContext('2d');
-      if (!g) return;
-      g.lineCap = 'round';
-      g.lineJoin = 'round';
-      paint(g);
-      this.map.addImage(name, g.getImageData(0, 0, size, size), { pixelRatio: 2 });
-    };
-    // Ink chevron that sits on the thinner later-phase lines.
-    draw('chevron', 32, (g) => {
-      g.strokeStyle = ink;
-      g.lineWidth = 4.5;
-      g.beginPath();
-      g.moveTo(11, 8);
-      g.lineTo(21, 16);
-      g.lineTo(11, 24);
-      g.stroke();
-    });
-    // Chevron cut into the bold first-phase line, in the map's own background tone.
-    draw('chevron-cut', 24, (g) => {
-      g.strokeStyle = halo;
-      g.lineWidth = 3.4;
-      g.beginPath();
-      g.moveTo(9, 6.5);
-      g.lineTo(15, 12);
-      g.lineTo(9, 17.5);
-      g.stroke();
-    });
-    draw('route-tick', 24, (g) => {
-      g.fillStyle = halo;
-      g.beginPath();
-      g.arc(12, 12, 8, 0, Math.PI * 2);
-      g.fill();
-      g.fillStyle = ink;
-      g.beginPath();
-      g.arc(12, 12, 5, 0, Math.PI * 2);
-      g.fill();
-    });
-  }
-
   /** Fixed 0..1 expression: the scale lives in each feature's x, so changing it never restyles. */
   private rampExpr(): ExpressionSpecification {
     return ['interpolate-lab', ['linear'], ['get', 'x'], ...rampMapStops(this.theme)] as unknown as ExpressionSpecification;
@@ -638,12 +581,17 @@ export class MapController {
     this.map.setPaintProperty('curbs-ramp', 'line-color', this.rampExpr());
     this.map.setPaintProperty('curbs-ramp', 'line-width', width);
     this.map.setPaintProperty('curbs-ramp', 'line-opacity', opacity);
-    // Checked curbs are crossed off: one flat slate, a hair heavier than the muted red so the
-    // dashes still read, well under half the weight of a fresh curb at every zoom.
-    const seenWidth: ExpressionSpecification = ['interpolate', ['linear'], ['zoom'], 12, 0.9, 14.5, 1.5, 16.5, 2.3, 19, 3.4];
-    const seenOpacity: ExpressionSpecification = ['case', ['==', ['get', 'w'], 1], this.theme === 'dark' ? 0.9 : 0.92, 0.42];
+    // Checked curbs, hollow: two hairlines of the curb's own colour around a gap. The outer
+    // edge lands about where a full-green fresh curb's would (2 × hairline + gap), so a
+    // street keeps its rhythm as you check it off. Width no longer tracks x here: the colour
+    // still says how long, the outline says "seen". Zoomed out the gap closes to a thin line.
+    const hair = this.theme === 'light' ? 1.15 : 1;
+    const seenWidth: ExpressionSpecification = ['interpolate', ['linear'], ['zoom'], 12, 0.6, 14.5, 0.9, 16.5, 1.3 * hair, 19, 1.8 * hair];
+    const seenGap: ExpressionSpecification = ['interpolate', ['linear'], ['zoom'], 12, 0, 14.5, 0.8, 16.5, 2, 19, 3.2];
+    this.map.setPaintProperty('curbs-seen', 'line-color', this.rampExpr());
     this.map.setPaintProperty('curbs-seen', 'line-width', seenWidth);
-    this.map.setPaintProperty('curbs-seen', 'line-opacity', seenOpacity);
+    this.map.setPaintProperty('curbs-seen', 'line-gap-width', seenGap);
+    this.map.setPaintProperty('curbs-seen', 'line-opacity', opacity);
   }
 
   // ---------------------------------------------------------------- data
@@ -712,6 +660,8 @@ export class MapController {
     this.map.setFilter('curb-labels', f);
     this.map.setLayoutProperty('curb-labels', 'text-padding', this.calmLabels ? 26 : 6);
     this.map.setLayerZoomRange('curb-labels', this.calmLabels ? 16.4 : 16.2, 24);
+    // Driving, tilted: the bar already says what's next; minute marks would only crowd the road.
+    if (this.map.getLayer('route-marks')) this.map.setLayoutProperty('route-marks', 'visibility', this.calmLabels ? 'none' : 'visible');
   }
 
   /** Switch label density with the camera tilt (driving view, or a two-finger tilt). */
@@ -841,7 +791,7 @@ export class MapController {
   }
 
   /**
-   * Curbs the car has just driven past: crossed off (thin slate dashes, no label) until
+   * Curbs the car has just driven past: drawn hollow in their own colour, unlabeled, until
    * turnover makes them worth another look. Only the changed curbs go to the map, as a diff.
    */
   public setSeen(ids: Iterable<number>): void {

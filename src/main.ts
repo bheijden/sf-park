@@ -436,7 +436,7 @@ function renderGauge(marker: number | 'muted' | 'paid' | 'nodata' | null = null,
   const showPaid = (!target && settings.avoidMeters) || marker === 'paid';
   // Grey only gets a key when you tap a grey curb: then it says plainly that we have no data.
   const showNoData = marker === 'nodata';
-  // Only a live search crosses curbs off, so only then does the key explain the slate dashes.
+  // Only a live search checks curbs off, so only then does the key explain the hollow curbs.
   const showChecked = !!search;
   const keys = 1 + Number(showPaid) + Number(showNoData);
   const barPx = Math.max(150, (gaugeEl.clientWidth || 340) - keys * 38 - (showChecked ? 58 : 0) - 14);
@@ -462,7 +462,7 @@ function renderGauge(marker: number | 'muted' | 'paid' | 'nodata' | null = null,
     (target
       ? `Colour key: red falls short of ${untilLabel()}, then orange just makes it, to green with ${scalePhrase()} or more`
       : `Colour key: red no parking, then orange for an hour, to green for ${scalePhrase()} or more`) +
-      (showChecked ? '. Thin grey dashes: curbs already checked on this drive' : '')
+      (showChecked ? '. Hollow outlines, same colours: curbs already checked on this drive' : '')
   );
 }
 
@@ -2234,7 +2234,7 @@ function pushSeen(): void {
   const now = Date.now();
   const ids: number[] = [];
   let next = Infinity;
-  // In a search, checked curbs stay faded for the recheck cooldown (for good with Never).
+  // In a search, checked curbs stay hollow for the recheck cooldown (for good with Never).
   const dim = search ? cooldownSec() * 1000 : SEEN_DIM_MS;
   for (const [id, at] of sessionVisitedBfMs) {
     if (now - at < dim) {
@@ -2284,6 +2284,7 @@ function renderDemoPill(): void {
   if (!demo) {
     demoPill.classList.add('hidden');
     demoPill.innerHTML = '';
+    layoutSheet();
     return;
   }
   demoPill.classList.remove('hidden');
@@ -2291,15 +2292,24 @@ function renderDemoPill(): void {
     demoPill.innerHTML = `
       <div class="demo-row">
         <span class="demo-tag">Tap any street to start</span>
-        <button class="demo-btn on" data-demo="here">Here</button>
-        <button class="demo-btn icon" data-demo="stop" aria-label="Cancel demo">${I.close}</button>
+        <span style="display:inline-flex;gap:6px">
+          <button class="demo-btn on" data-demo="here">Here</button>
+          <button class="demo-btn icon" data-demo="stop" aria-label="Cancel demo">${I.close}</button>
+        </span>
       </div>`;
+    layoutSheet();
     return;
   }
   const mph = DEMO_SPEEDS_MPH[demo.speedIdx];
   const spdText = mph === 0 ? 'Stop' : demo.reversing ? `-${mph} mph` : `${mph} mph`;
   const nt = demo.nextTurn;
   demoPill.innerHTML = `
+    <div class="demo-turns" role="group" aria-label="Next turn">
+      <button class="demo-turn${nt === 'left' ? ' on' : ''}" data-demo="turn" data-turn="left" aria-pressed="${nt === 'left'}" aria-label="Next turn left">${I.turnLeft.replace(/width="22" height="22"/, 'width="16" height="16"')}<span>Left</span></button>
+      <button class="demo-turn${nt === 'straight' ? ' on' : ''}" data-demo="turn" data-turn="straight" aria-pressed="${nt === 'straight'}" aria-label="Next turn straight">${I.straight.replace(/width="22" height="22"/, 'width="16" height="16"')}<span>Str</span></button>
+      <button class="demo-turn${nt === 'right' ? ' on' : ''}" data-demo="turn" data-turn="right" aria-pressed="${nt === 'right'}" aria-label="Next turn right">${I.turnRight.replace(/width="22" height="22"/, 'width="16" height="16"')}<span>Right</span></button>
+      <button class="demo-turn${demo.reversing || nt === 'uturn' ? ' on' : ''}" data-demo="back" aria-label="Turn around or go backward">${I.uturn}<span>Back</span></button>
+    </div>
     <div class="demo-row">
       <button class="demo-btn" data-demo="place" aria-label="Tap map to move car">Place</button>
       <div class="demo-speed" role="group" aria-label="Vehicle speed">
@@ -2308,13 +2318,8 @@ function renderDemoPill(): void {
         <button class="demo-btn spd" data-demo="faster" aria-label="Faster" ${demo.speedIdx >= DEMO_SPEEDS_MPH.length - 1 ? 'disabled' : ''}>+</button>
       </div>
       <button class="demo-btn icon" data-demo="stop" aria-label="Exit demo drive">${I.close}</button>
-    </div>
-    <div class="demo-turns" role="group" aria-label="Next turn">
-      <button class="demo-turn${nt === 'left' ? ' on' : ''}" data-demo="turn" data-turn="left" aria-pressed="${nt === 'left'}" aria-label="Next turn left">${I.turnLeft.replace(/width="22" height="22"/, 'width="16" height="16"')}<span>Left</span></button>
-      <button class="demo-turn${nt === 'straight' ? ' on' : ''}" data-demo="turn" data-turn="straight" aria-pressed="${nt === 'straight'}" aria-label="Next turn straight">${I.straight.replace(/width="22" height="22"/, 'width="16" height="16"')}<span>Str</span></button>
-      <button class="demo-turn${nt === 'right' ? ' on' : ''}" data-demo="turn" data-turn="right" aria-pressed="${nt === 'right'}" aria-label="Next turn right">${I.turnRight.replace(/width="22" height="22"/, 'width="16" height="16"')}<span>Right</span></button>
-      <button class="demo-turn${demo.reversing || nt === 'uturn' ? ' on' : ''}" data-demo="back" aria-label="Turn around or go backward">${I.uturn}<span>Back</span></button>
     </div>`;
+  layoutSheet();
 }
 
 function advanceAlongEdge(
