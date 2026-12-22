@@ -127,27 +127,27 @@ const FLOW_MS = 1500;
 const TRAIL_FRAME_MS = 40;
 
 /**
- * Trail glaze width adjustment (CSS px, both sides together) relative to the curb-to-curb center
- * distance. Subtracting ~one curb thickness keeps the entire shiny ribbon strictly inside the
- * asphalt lane between the two curbs; combined with drawing the trail BELOW all opaque curb
- * layers, not a single curb pixel ever changes colour.
+ * Trail glaze width adjustment (CSS px, both sides together) relative to the curb-to-curb centre
+ * distance. The trail sits ON TOP of the curbs so corners never get sliced by a curb line; this
+ * slight inset keeps the purple ribbon covering the full asphalt + the inner edge of each curb
+ * while leaving the wider outer strip of both curbs pure and clearly visible on either side.
  */
 const BODY_PAD_PX: [number, number][] = [
-  [12, 2],
-  [14, 1],
-  [15, 0.5],
-  [16.5, 0],
-  [18, 0],
-  [20, 0],
+  [12, 0],
+  [14, -1],
+  [15, -1.5],
+  [16.5, -2],
+  [18, -2.5],
+  [20, -3],
 ];
-/** Soft halo bloom strictly contained behind the wider opaque curbs on the road bed. */
+/** Tight glossy halo around the trail body so it gleams without washing over the outer curb edges. */
 const HALO_PAD_PX: [number, number][] = [
-  [12, 3],
-  [14, 2],
-  [15, 1.5],
-  [16.5, 1],
-  [18, 1],
-  [20, 1],
+  [12, 1],
+  [14, 0],
+  [15, -0.5],
+  [16.5, -1],
+  [18, -1.5],
+  [20, -2],
 ];
 
 export interface TrailPoint {
@@ -593,9 +593,6 @@ export class MapController {
       below
     );
 
-    // Driven trail sits STRICTLY BELOW all curb layers so curb colours are 100% untouched.
-    this.addTrailLayers(below);
-
     const curbLine = (id: string, filter: ExpressionSpecification, paint: Record<string, unknown>, extra: Partial<LayerSpecification> = {}) =>
       this.map.addLayer(
         {
@@ -631,7 +628,7 @@ export class MapController {
     // opacity (1.0) so zero trail colour can ever bleed through from underneath.
     curbLine('curbs-muted', ['==', ['get', 'k'], 0], {
       'line-color': mixHex(BASE[t].roadMinor, UNAVAILABLE[t], t === 'dark' ? 0.65 : 0.6),
-      'line-width': ['interpolate', ['linear'], ['zoom'], 12, 0.8, 15, 1.5, 17, 2.6, 19, 3.6],
+      'line-width': ['interpolate', ['linear'], ['zoom'], 12, 1, 15, 1.9, 17, 3.2, 19, 4.4],
       'line-opacity': 1,
     });
     curbLine('curbs-paid', ['==', ['get', 'k'], 3], {
@@ -640,14 +637,18 @@ export class MapController {
       'line-width': ['interpolate', ['linear'], ['zoom'], 12, 1, 15, 2.1, 17, 3.4, 19, 4.6],
       'line-opacity': ['case', ['==', ['get', 'w'], 1], 1, 0.35],
     });
-    // Every curb on the ramp sits ABOVE the trail at full opacity inside the walk radius:
-    // its colour never shifts by a single RGB value when you drive past it.
+    // Every curb on the ramp is drawn slightly wider so its pure outer colour stays clearly visible
+    // along both sides of the shiny driven trail layered on top of the roadbed.
     curbLine(
       'curbs-ramp',
       ['==', ['get', 'k'], 4],
       { 'line-color': this.rampExpr(), 'line-width': 2, 'line-opacity': 1 },
       { layout: { 'line-cap': 'butt', 'line-join': 'round', 'line-sort-key': ['get', 'x'] } } as Partial<LayerSpecification>
     );
+
+    // Driven trail sits ON TOP of the curbs (and below selection + planned loop) so turns stay
+    // clean and unbroken across intersections while the wider curbs remain visible on both sides.
+    this.addTrailLayers(below);
 
     // Selected curb: an ink casing around its own colour.
     curbLine(
@@ -822,13 +823,13 @@ export class MapController {
     const color = (id: (typeof TRAIL_LAYERS)[number]) => this.trailLayerColor(id, this.trailColor);
     const lv = this.trailLevels(null);
     const instant = { duration: 0, delay: 0 };
-    const layer = (id: string, paint: Record<string, unknown>, visible = true) =>
+    const layer = (id: string, paint: Record<string, unknown>, visible = true, cap: 'butt' | 'round' = 'butt') =>
       this.map.addLayer(
         {
           id,
           type: 'line',
           source: 'trail',
-          layout: { 'line-cap': 'butt', 'line-join': 'round', visibility: visible ? 'visible' : 'none' },
+          layout: { 'line-cap': cap, 'line-join': 'round', visibility: visible ? 'visible' : 'none' },
           // Animated values are set ~24×/s: no 300 ms default transition smearing them.
           paint: { ...paint, 'line-opacity-transition': instant, 'line-blur-transition': instant },
         } as LayerSpecification,
@@ -847,8 +848,8 @@ export class MapController {
     });
     layer('visited-sheen', {
       'line-color': color('visited-sheen'),
-      'line-width': this.bedWidth(undefined, 0.4),
-      'line-blur': 1.3,
+      'line-width': this.bedWidth(undefined, 0.38),
+      'line-blur': 1.2,
       'line-opacity': lv.sheen,
     });
     (['a', 'b', 'c'] as const).forEach((k, i) =>
@@ -856,9 +857,9 @@ export class MapController {
         `visited-glint-${k}`,
         {
           'line-color': color(`visited-glint-${k}`),
-          'line-width': this.bedWidth(undefined, 0.54),
+          'line-width': this.bedWidth(undefined, 0.5),
           'line-dasharray': GLINT_DASH[k],
-          'line-blur': 1.4,
+          'line-blur': 1.3,
           'line-opacity': lv.glint[i],
         },
         this.trailEffect === 'flow'
@@ -883,8 +884,8 @@ export class MapController {
     if (e === 'shimmer') {
       const w = now === null ? 0.6 : 0.5 - 0.5 * Math.cos((2 * Math.PI * now) / SHIMMER_MS);
       return {
-        halo: Math.min(1, A.halo * (0.55 + 0.75 * w)),
-        haloBlur: 3.5 + 3 * w,
+        halo: Math.min(1, A.halo * (0.5 + 0.65 * w)),
+        haloBlur: 2 + 2.2 * w,
         body: A.body,
         sheen: Math.min(1, A.sheen * (0.35 + 0.85 * w)),
         glint: [0, 0, 0],
@@ -894,9 +895,9 @@ export class MapController {
       // At rest (Reduce Motion, hidden) one set of glints stays lit, so Flow still reads as Flow.
       const phi = now === null ? 0 : now / FLOW_MS;
       const g = (k: number) => A.glint * ((1 + Math.cos(2 * Math.PI * (phi - k / 3))) / 2) ** 3;
-      return { halo: A.halo * 0.85, haloBlur: 5, body: A.body, sheen: A.sheen * 0.5, glint: [g(0), g(1), g(2)] };
+      return { halo: A.halo * 0.75, haloBlur: 2.8, body: A.body, sheen: A.sheen * 0.5, glint: [g(0), g(1), g(2)] };
     }
-    return { halo: A.halo, haloBlur: 5, body: A.body, sheen: A.sheen, glint: [0, 0, 0] };
+    return { halo: A.halo * 0.85, haloBlur: 3, body: A.body, sheen: A.sheen, glint: [0, 0, 0] };
   }
 
   /** Last value set per `layer|property`, so a frame only touches what moved. */
@@ -1010,8 +1011,8 @@ export class MapController {
       c,
     ];
     const stopsAt: [number, ExpressionSpecification][] = exp
-      ? [[12, bySp(1.1, 1.9, 2.7)], [14.5, bySp(2.0, 3.8, 5.8)], [16.5, bySp(3.0, 5.5, 8.2)], [19, bySp(4.6, 8.0, 11.6)]]
-      : [[12, byX(1.1, 1.7 * k, 2.3 * k)], [14.5, byX(2.0, 3.4 * k, 4.3 * k)], [16.5, byX(3.2, 5.2 * k, 6.4 * k)], [19, byX(4.8, 7.6 * k, 9.0 * k)]];
+      ? [[12, bySp(1.3, 2.2, 3.1)], [14.5, bySp(2.3, 4.4, 6.6)], [16.5, bySp(3.6, 6.4, 9.4)], [19, bySp(5.4, 9.2, 13.2)]]
+      : [[12, byX(1.3, 2.0 * k, 2.7 * k)], [14.5, byX(2.3, 3.9 * k, 5.0 * k)], [16.5, byX(3.8, 6.0 * k, 7.4 * k)], [19, byX(5.6, 8.8 * k, 10.6 * k)]];
     const width = ['interpolate', ['linear'], ['zoom'], ...stopsAt.flat()] as unknown as ExpressionSpecification;
     // Full opacity inside the walk radius so zero trail glow can bleed through from underneath.
     const opacity: ExpressionSpecification = ['case', ['==', ['get', 'w'], 1], 1, 0.3];
@@ -1290,7 +1291,9 @@ export class MapController {
         continue;
       }
       const f = Math.max(0.05, Math.round(rawF * 20) / 20);
-      const rw = Math.round(Math.max(4, Math.min(24, b.rw)) * 2) / 2;
+      // Coarse width bins keep normal SF streets in ONE continuous polyline through 90° turns
+      // so corners stay smoothly rounded with zero butt-cap notches.
+      const rw = b.rw <= 7 ? 7 : b.rw <= 14.5 ? 11 : 16;
       if (curCoords && curF === f && curRw === rw) {
         curCoords.push([b.lon, b.lat]);
       } else {
