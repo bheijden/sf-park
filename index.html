@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-title" content="CurbSF" />
+    <meta name="theme-color" content="#F4F5F3" />
+    <meta name="description" content="How long you can leave your car on any San Francisco curb." />
+    <title>CurbSF</title>
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png" />
+    <link rel="icon" type="image/png" href="./icons/icon-192.png" />
+    <script>
+      // Resolve theme before first paint so there is no flash.
+      try {
+        var s = JSON.parse(localStorage.getItem('curbsf_settings_v1') || '{}');
+        var t = s.theme === 'dark' || s.theme === 'light' ? s.theme : matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+        document.documentElement.dataset.theme = t;
+      } catch (e) {}
+    </script>
+  </head>
+  <body>
+    <div id="app">
+      <div id="map" aria-label="Map of San Francisco curbs"></div>
+
+      <div id="boot" class="boot" role="status">
+        <div class="boot-mark">CurbSF</div>
+        <div class="boot-bar"><i></i></div>
+        <div id="boot-note" class="boot-note">Reading the city's curb rules</div>
+      </div>
+
+      <div class="top-rail">
+        <div id="demo-pill" class="top-pill demo-pill hidden" role="region" aria-label="Demo drive controls"></div>
+        <button id="sim-pill" class="top-pill hidden" aria-label="Return to the current time"></button>
+        <div id="toast" class="top-pill toast hidden" role="status" aria-live="polite"></div>
+      </div>
+
+      <div class="map-buttons" id="map-buttons">
+        <button id="btn-loop" class="round-btn hidden" aria-label="Plan a cruising loop" aria-pressed="false" title="Cruising loop">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 4.5l2.5 2.5L17 9.5"/><path d="M19.5 7H9a5 5 0 0 0 0 10h1M7 19.5L4.5 17 7 14.5"/><path d="M4.5 17H15a5 5 0 0 0 1.5-.2"/></svg>
+        </button>
+        <button id="btn-heading" class="round-btn hidden" aria-label="Driving view" aria-pressed="false" title="Driving view">
+          <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="2"/><path d="M3.6 11.2h6.4M14 11.2h6.4M12 14v6.4"/></svg>
+        </button>
+        <button id="btn-locate" class="round-btn" aria-label="Show my location" aria-pressed="false">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M20 4L4 10.5l7 2.5 2.5 7z"/></svg>
+          <span class="rb-label">Recenter</span>
+        </button>
+      </div>
+
+      <section id="sheet" class="sheet" data-view="home" data-size="peek" aria-label="Parking">
+        <div id="sheet-head" class="sheet-head">
+          <div class="grabber" aria-hidden="true"></div>
+          <div id="gauge" class="gauge"></div>
+          <div id="loop-strip" class="loop-strip hidden"></div>
+        </div>
+        <div id="sheet-body" class="sheet-body"></div>
+      </section>
+
+      <div id="scrim" class="scrim hidden"></div>
+      <section id="picker" class="picker" role="dialog" aria-modal="true" aria-hidden="true"></section>
+
+      <div id="safe-probe" class="safe-probe" aria-hidden="true"></div>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

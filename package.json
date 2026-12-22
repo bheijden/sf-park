@@ -1,0 +1,22 @@
+{
+  "name": "curbsf",
+  "version": "1.0.0",
+  "private": true,
+  "description": "San Francisco Street Parking Heatmap & Driving Copilot (zero-backend static PWA)",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1 --port 5173",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview --host 127.0.0.1 --port 4173",
+    "scrape": "python3 scripts/scrape_sf_data.py",
+    "build-data": "python3 scripts/build_parking_data.py"
+  },
+  "dependencies": {
+    "@fontsource-variable/overpass": "^5.3.1",
+    "maplibre-gl": "^5.1.0"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.2",
+    "vite": "^6.0.7"
+  }
+}
