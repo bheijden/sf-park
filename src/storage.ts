@@ -20,7 +20,7 @@ export const DEFAULT_SETTINGS: UserSettings = {
   targetPreset: 'none',
   customTargetIso: null,
   strict72h: false,
-  experimentalEnabled: false,
+  experimentalEnabled: true,
   minSpacesFilter: 0,
   avoidMeters: true,
   loopBudgetMin: 20,

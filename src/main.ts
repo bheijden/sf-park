@@ -277,7 +277,7 @@ function rampScale(absolute = false): RampScale {
 /** How this curb is drawn on the map; the sheet uses the same answer so the two always agree. */
 function roleOf(ev: EvalResult): CurbRole {
   const sp = dataset?.blockfaces[ev.id]?.sp ?? -1;
-  return curbRole(ev, sp, targetHours(), settings.experimentalEnabled ? settings.minSpacesFilter : 0);
+  return curbRole(ev, sp, targetHours(), settings.minSpacesFilter);
 }
 
 /** Is this curb an option right now (coloured on the ramp)? */
@@ -365,13 +365,7 @@ function recompute(): void {
     evals[i] = evaluateBlockface(bfs[i], cal, opts, midpoints[i][0], midpoints[i][1]);
   }
   pushMap();
-  if (route && settings.experimentalEnabled && destination) planLoop(false);
-  if (!settings.experimentalEnabled && (route || search)) {
-    if (search) endSearch(null);
-    route = null;
-    loopOpen = false;
-    mapCtrl.setRoute(null);
-  }
+  if (route && destination) planLoop(false);
   syncLoopButton();
 }
 
@@ -416,7 +410,7 @@ function bestCurbs(limit = 20): Ranked[] {
     if (!ev || ev.tier < 2 || ev.hours < 1 || !isOption(ev)) continue;
     if (Math.abs(ev.midLat - ref.lat) > dLat || Math.abs(ev.midLon - ref.lon) > dLon) continue;
     const bf = dataset.blockfaces[i];
-    if (settings.experimentalEnabled && settings.minSpacesFilter > 0 && bf.sp >= 0 && bf.sp < settings.minSpacesFilter) continue;
+    if (settings.minSpacesFilter > 0 && bf.sp >= 0 && bf.sp < settings.minSpacesFilter) continue;
     const d = haversineMeters(ref.lon, ref.lat, ev.midLon, ev.midLat);
     if (d > maxM) continue;
     const walk = 100 * (1 - d / (maxM * 1.15));
@@ -579,8 +573,11 @@ function renderHome(): void {
   }
 
   const loop =
-    settings.experimentalEnabled && destination && !route
-      ? `<button class="ghost-btn" id="plan-loop">${I.loop}<span>Plan a ${settings.loopBudgetMin} min cruising loop</span></button>`
+    destination && !route && !search
+      ? `<div class="cruise-cta">
+           <button class="btn btn-ink" id="start-cruise">${I.loop}<span>Start search</span></button>
+           <button class="btn btn-soft" id="plan-loop"><span>Preview loop</span></button>
+         </div>`
       : '';
   const isSavedDest = !!destination && savedPlaces.some((p) => isSamePlace(p, destination));
 
@@ -618,6 +615,7 @@ function renderHome(): void {
     const wider = [3, 5, 8, 10, 15].find((m) => m > settings.maxWalkMin);
     if (wider) setWalk(wider);
   });
+  on('#start-cruise', 'click', () => startSearch());
   on('#plan-loop', 'click', () => planLoop(true));
 }
 
@@ -1098,7 +1096,7 @@ function setDestination(dest: Destination | null, fly: boolean): void {
       16.4
     );
   }
-  if (dest && route && settings.experimentalEnabled) planLoop(false);
+  if (dest && route) planLoop(false);
 }
 
 function setWalk(min: number): void {
@@ -1106,7 +1104,7 @@ function setWalk(min: number): void {
   saveSettings(settings);
   mapCtrl.setDestination(destination, settings.maxWalkMin, walkMeters());
   pushMap();
-  if (route && destination && settings.experimentalEnabled) planLoop(false);
+  if (route && destination) planLoop(false);
   render();
 }
 
@@ -1217,7 +1215,7 @@ function replanFromHere(): void {
 }
 
 function syncLoopButton(): void {
-  const avail = !!dataset && settings.experimentalEnabled && !!destination;
+  const avail = !!dataset && !!destination;
   btnLoop.classList.toggle('hidden', !avail);
   btnLoop.classList.toggle('on', !!route || !!search);
   btnLoop.setAttribute('aria-pressed', String(!!route || !!search));
@@ -1244,7 +1242,7 @@ function persistSearch(): void {
 
 /** Start: driving view, live GPS, screen on; from now on every curb passed is recorded and the loop re-plans. */
 function startSearch(): void {
-  if (!destination || !settings.experimentalEnabled) return;
+  if (!destination) return;
   const now = Date.now();
   search = { startedAtMs: now, lastFixMs: now };
   sessionVisitedBfMs.clear();
@@ -1392,7 +1390,7 @@ let stripPanelHtml: string | null = null;
  * weights), Replan from here, and the next few turns.
  */
 function renderLoopStrip(): void {
-  const show = !!route && settings.experimentalEnabled && !!destination && view === 'home';
+  const show = !!route && !!destination && view === 'home';
   loopStrip.classList.toggle('hidden', !show);
   if (!show || !route) {
     if (loopStrip.innerHTML) loopStrip.innerHTML = stripRowHtml = '';
@@ -1901,32 +1899,26 @@ function openSettings(): void {
      </div>
      <h3 class="group-title">Saved places</h3>
      <div class="group">${places || `<p class="hint pad">Search for a place, then save it from the search screen.</p>`}</div>
-     <details class="more group-more" ${settings.experimentalEnabled ? 'open' : ''}>
-       <summary><span>Experimental</span>${I.chevron}</summary>
-       <div class="group">
-         <div class="setting"><span class="setting-text"><span class="setting-label">Parking supply</span><span class="setting-sub">Thicker curbs hold more cars. Adds a cruising loop you can Start as a live search: it checks off curbs you pass and re-plans as you drive.</span></span>
-           <button class="switch ${settings.experimentalEnabled ? 'on' : ''}" id="s-exp" role="switch" aria-checked="${settings.experimentalEnabled}" aria-label="Parking supply"></button>
-         </div>
-         ${
-           settings.experimentalEnabled
-             ? `<div class="setting"><span class="setting-label">Hide blocks under</span>
-                 <span class="segmented">${[0, 4, 8, 14].map((n) => `<button data-minsp="${n}" class="${settings.minSpacesFilter === n ? 'on' : ''}">${n === 0 ? 'Off' : `${n}`}</button>`).join('')}</span>
-               </div>
-               <div class="setting"><span class="setting-text"><span class="setting-label">Demo drive</span><span class="setting-sub">Pick any starting street, steer turns or reverse, and control speed</span></span>
-                 <button class="btn btn-soft" id="s-demo" style="height:34px;padding:0 14px;border-radius:999px;flex:none">${demo ? 'Stop demo' : 'Start demo'}</button>
-               </div>
-               <div class="setting"><span class="setting-text"><span class="setting-label">Trail fade</span><span class="setting-sub">${
-                 settings.trailFadeMin === 0 ? 'Stays full strength until you reset' : `Holds steady, then fades out toward ${settings.trailFadeMin} min`
-               }</span></span>
-                 <span class="segmented" role="radiogroup" aria-label="Trail fade">${TRAIL_FADE_OPTIONS.map((n) => {
-                   const on = settings.trailFadeMin === n;
-                   return `<button data-trail-fade="${n}" class="${on ? 'on' : ''}" role="radio" aria-checked="${on}" aria-label="${n === 0 ? 'Off' : `${n} minutes`}">${n === 0 ? 'Off' : `${n}m`}</button>`;
-                 }).join('')}</span>
-               </div>`
-             : ''
-         }
+     <h3 class="group-title">Driving &amp; search</h3>
+     <div class="group">
+       <div class="setting"><span class="setting-text"><span class="setting-label">Curb width by spaces</span><span class="setting-sub">Thicker curbs hold more cars</span></span>
+         <button class="switch ${settings.experimentalEnabled ? 'on' : ''}" id="s-exp" role="switch" aria-checked="${settings.experimentalEnabled}" aria-label="Curb width by spaces"></button>
        </div>
-     </details>
+       <div class="setting"><span class="setting-label">Hide blocks under</span>
+         <span class="segmented">${[0, 4, 8, 14].map((n) => `<button data-minsp="${n}" class="${settings.minSpacesFilter === n ? 'on' : ''}">${n === 0 ? 'Off' : `${n}`}</button>`).join('')}</span>
+       </div>
+       <div class="setting"><span class="setting-text"><span class="setting-label">Trail fade</span><span class="setting-sub">${
+         settings.trailFadeMin === 0 ? 'Stays full strength until you reset' : `Holds steady, then fades out toward ${settings.trailFadeMin} min`
+       }</span></span>
+         <span class="segmented" role="radiogroup" aria-label="Trail fade">${TRAIL_FADE_OPTIONS.map((n) => {
+           const on = settings.trailFadeMin === n;
+           return `<button data-trail-fade="${n}" class="${on ? 'on' : ''}" role="radio" aria-checked="${on}" aria-label="${n === 0 ? 'Off' : `${n} minutes`}">${n === 0 ? 'Off' : `${n}m`}</button>`;
+         }).join('')}</span>
+       </div>
+       <div class="setting"><span class="setting-text"><span class="setting-label">Demo drive</span><span class="setting-sub">Pick any starting street, steer turns or reverse, and control speed</span></span>
+         <button class="btn btn-soft" id="s-demo" style="height:34px;padding:0 14px;border-radius:999px;flex:none">${demo ? 'Stop demo' : 'Start demo'}</button>
+       </div>
+     </div>
      <p class="fine about">Rules from DataSF and SFMTA${builtAt ? `, updated ${builtAt.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}` : ''}. Map © OpenStreetMap, © CARTO. Always check the posted signs.</p>`,
     (root) => {
       root.querySelector('#s-permits')?.addEventListener('click', openPermits);
@@ -2566,7 +2558,7 @@ function pushSeen(): void {
  *  - On-route: re-plans when a new curb is checked off (throttled to 4 s) and every 15 s while rolling.
  */
 function maybeReplan(newCurb = false): void {
-  if (!settings.experimentalEnabled || !destination || !gps) return;
+  if (!destination || !gps) return;
   const since = Date.now() - lastPlanAt;
   if (search) {
     if (newCurb) replanDue = true;
@@ -3010,7 +3002,7 @@ function computeZones(): void {
 /** Reloaded mid-search (Safari evicted the tab): pick up the same search, checked curbs and all. */
 function resumeSearch(): void {
   if (!search) return;
-  if (searchExpired() || !destination || !settings.experimentalEnabled) {
+  if (searchExpired() || !destination) {
     if (search) endSearch(null);
     return;
   }

@@ -832,6 +832,21 @@ button {
   padding: 0 10px;
   font-size: 14px;
 }
+.cruise-cta {
+  display: flex;
+  gap: 8px;
+  margin-top: 10px;
+}
+.cruise-cta .btn {
+  height: 44px;
+  font-size: 15px;
+}
+.cruise-cta #start-cruise {
+  flex: 1.35;
+}
+.cruise-cta #plan-loop {
+  flex: 1;
+}
 
 /* The plate: one divided sign instead of three chips. */
 .plate {
