@@ -69,6 +69,7 @@ const I = {
   star: svg('<path d="M12 4.5l2.3 4.6 5.1.8-3.7 3.6.9 5.1-4.6-2.4-4.6 2.4.9-5.1L4.6 9.9l5.1-.8z"/>', 17),
   starOn: svg('<path d="M12 4.5l2.3 4.6 5.1.8-3.7 3.6.9 5.1-4.6-2.4-4.6 2.4.9-5.1L4.6 9.9l5.1-.8z" fill="currentColor"/>', 17),
   home: svg('<path d="M4.5 11L12 4.8l7.5 6.2M6.5 9.5V19h11V9.5"/>', 17),
+  work: svg('<rect x="3.5" y="7" width="17" height="12.5" rx="2.2"/><path d="M9 7V5.2A1.2 1.2 0 0 1 10.2 4h3.6A1.2 1.2 0 0 1 15 5.2V7"/>', 16),
   pin: svg('<path d="M12 20.5s-6-5.2-6-10a6 6 0 0 1 12 0c0 4.8-6 10-6 10z"/><circle cx="12" cy="10.4" r="2"/>', 17),
   recent: svg('<path d="M4.5 12a7.5 7.5 0 1 0 2.2-5.3M4.5 5v3.5H8"/><path d="M12 8.5V12l2.5 1.5"/>', 17),
   chevron: svg('<path d="M7 14l5-5 5 5"/>', 16, 'class="chev"'),
@@ -581,6 +582,7 @@ function renderHome(): void {
     settings.experimentalEnabled && destination && !route
       ? `<button class="ghost-btn" id="plan-loop">${I.loop}<span>Plan a ${settings.loopBudgetMin} min cruising loop</span></button>`
       : '';
+  const isSavedDest = !!destination && savedPlaces.some((p) => isSamePlace(p, destination));
 
   sheetBody.innerHTML = `
     ${carRowHtml()}
@@ -588,9 +590,11 @@ function renderHome(): void {
       <button class="search-trigger" id="open-search" aria-label="Search destination">
         ${I.search}<span class="${destination ? '' : 'placeholder'}">${destination ? esc(destination.label) : 'Where are you going?'}</span>
       </button>
+      ${destination && !isSavedDest ? `<button class="icon-btn" id="save-dest-btn" aria-label="Save place">${I.star}</button>` : ''}
       ${destination ? `<button class="icon-btn" id="clear-dest" aria-label="Clear destination">${I.close}</button>` : ''}
       <button class="icon-btn" id="open-settings" aria-label="Settings">${I.sliders}</button>
     </div>
+    ${quickPlacesHtml()}
     ${plateHtml()}
     ${loop}
     <div class="results">
@@ -600,7 +604,9 @@ function renderHome(): void {
 
   sheetBody.querySelectorAll<HTMLButtonElement>('.row').forEach((b) => b.addEventListener('click', () => selectCurb(Number(b.dataset.id), true)));
   bindPlate();
-  on('#open-search', 'click', openSearch);
+  bindQuickPlaces();
+  on('#open-search', 'click', () => openSearch(null));
+  on('#save-dest-btn', 'click', () => destination && openSavePlace(destination));
   on('#clear-dest', 'click', () => setDestination(null, false));
   on('#open-settings', 'click', openSettings);
   on('#open-car', 'click', openCar);
@@ -613,6 +619,46 @@ function renderHome(): void {
     if (wider) setWalk(wider);
   });
   on('#plan-loop', 'click', () => planLoop(true));
+}
+
+const homePlace = () => savedPlaces.find((p) => p.isHome) ?? null;
+const workPlace = () => savedPlaces.find((p) => p.isWork) ?? null;
+const isSamePlace = (a: { lon: number; lat: number } | null, b: { lon: number; lat: number } | null): boolean =>
+  !!a && !!b && Math.abs(a.lon - b.lon) < 0.0002 && Math.abs(a.lat - b.lat) < 0.0002;
+
+function quickPlacesHtml(): string {
+  const home = homePlace();
+  const work = workPlace();
+  const atHome = isSamePlace(home, destination);
+  const atWork = isSamePlace(work, destination);
+  const homeBtn = home
+    ? `<button class="place-chip${atHome ? ' on' : ''}" data-place="home" aria-pressed="${atHome}">${I.home}<span>Home</span></button>`
+    : `<button class="place-chip unset" data-place="set-home">${I.home}<span>Set Home</span></button>`;
+  const workBtn = work
+    ? `<button class="place-chip${atWork ? ' on' : ''}" data-place="work" aria-pressed="${atWork}">${I.work}<span>Work</span></button>`
+    : home
+      ? `<button class="place-chip unset" data-place="set-work">${I.work}<span>Set Work</span></button>`
+      : '';
+  return `<div class="place-bar" role="group" aria-label="Favorite places">${homeBtn}${workBtn}</div>`;
+}
+
+function bindQuickPlaces(): void {
+  sheetBody.querySelectorAll<HTMLButtonElement>('[data-place]').forEach((b) =>
+    b.addEventListener('click', () => {
+      const k = b.dataset.place;
+      if (k === 'home') {
+        const h = homePlace();
+        if (h) setDestination({ label: 'Home', sublabel: h.sublabel || h.label, lon: h.lon, lat: h.lat, savedId: h.id }, true);
+      } else if (k === 'work') {
+        const w = workPlace();
+        if (w) setDestination({ label: 'Work', sublabel: w.sublabel || w.label, lon: w.lon, lat: w.lat, savedId: w.id }, true);
+      } else if (k === 'set-home') {
+        openSearch('home');
+      } else if (k === 'set-work') {
+        openSearch('work');
+      }
+    })
+  );
 }
 
 function bindPlate(): void {
@@ -849,21 +895,28 @@ function renderCar(): void {
 let searchAbort: AbortController | null = null;
 let searchTimer = 0;
 let searchQuery = '';
+/** When non-null, selecting a search result saves it directly as Home or Work. */
+let pickingPlaceRole: 'home' | 'work' | null = null;
 
 function renderSearch(): void {
   gaugeEl.innerHTML = '';
-  const isSaved =
-    destination && savedPlaces.some((p) => Math.abs(p.lon - destination!.lon) < 0.0002 && Math.abs(p.lat - destination!.lat) < 0.0002);
+  const isSaved = !!destination && savedPlaces.some((p) => isSamePlace(p, destination));
+  const placeholder =
+    pickingPlaceRole === 'home'
+      ? 'Search your Home address'
+      : pickingPlaceRole === 'work'
+        ? 'Search your Work address'
+        : 'Address or place';
   sheetBody.innerHTML = `
     <div class="search-top">
-      <label class="search-field">${I.search}
-        <input id="q" type="search" enterkeyhint="search" placeholder="Address or place" autocomplete="off" autocorrect="off" spellcheck="false" value="${esc(searchQuery)}" />
+      <label class="search-field">${pickingPlaceRole === 'home' ? I.home : pickingPlaceRole === 'work' ? I.work : I.search}
+        <input id="q" type="search" enterkeyhint="search" placeholder="${placeholder}" autocomplete="off" autocorrect="off" spellcheck="false" value="${esc(searchQuery)}" />
       </label>
       <button class="text-btn" id="cancel-search">Cancel</button>
     </div>
     ${
-      destination && !isSaved
-        ? `<button class="list-item" id="save-dest">${I.star}<span class="li-main"><span class="li-title">Save ${esc(destination.label)}</span><span class="li-sub">As Home or a favorite</span></span></button>`
+      !pickingPlaceRole && destination && !isSaved
+        ? `<button class="list-item" id="save-dest">${I.star}<span class="li-main"><span class="li-title">Save ${esc(destination.label)}</span><span class="li-sub">As Home, Work, or a favorite</span></span></button>`
         : ''
     }
     <div id="search-results" class="search-results"></div>`;
@@ -893,21 +946,63 @@ function renderSearch(): void {
 function drawSearchResults(q: string, online: SearchSuggestion[] = []): void {
   const box = sheetBody.querySelector('#search-results');
   if (!box) return;
-  const items: { icon: string; title: string; sub: string; lon: number; lat: number }[] = [];
+  type SearchItem =
+    | { kind: 'place'; icon: string; title: string; sub: string; lon: number; lat: number }
+    | { kind: 'pick-role'; icon: string; title: string; sub: string; role: 'home' | 'work' };
+  const items: SearchItem[] = [];
+  const hasCoord = (lon: number, lat: number) =>
+    items.some((i) => i.kind === 'place' && Math.abs(i.lon - lon) < 0.0002 && Math.abs(i.lat - lat) < 0.0002);
+
   if (!q.trim()) {
-    const home = savedPlaces.find((p) => p.isHome);
-    if (home) items.push({ icon: I.home, title: 'Home', sub: home.sublabel || home.label, lon: home.lon, lat: home.lat });
-    for (const p of savedPlaces.filter((x) => !x.isHome)) items.push({ icon: I.starOn, title: p.label, sub: p.sublabel || '', lon: p.lon, lat: p.lat });
-    for (const r of loadRecentDestinations().slice(0, 6)) {
-      if (items.some((i) => Math.abs(i.lon - r.lon) < 0.0002 && Math.abs(i.lat - r.lat) < 0.0002)) continue;
-      items.push({ icon: I.recent, title: r.label, sub: r.sublabel || '', lon: r.lon, lat: r.lat });
+    if (pickingPlaceRole) {
+      const live = gpsLive();
+      if (live) {
+        items.push({
+          kind: 'place',
+          icon: I.pin,
+          title: 'Current location',
+          sub: 'Use where you are right now',
+          lon: live.lon,
+          lat: live.lat,
+        });
+      }
+      if (destination && !hasCoord(destination.lon, destination.lat)) {
+        items.push({
+          kind: 'place',
+          icon: I.pin,
+          title: destination.label,
+          sub: destination.sublabel || 'Current destination',
+          lon: destination.lon,
+          lat: destination.lat,
+        });
+      }
+      for (const r of loadRecentDestinations().slice(0, 6)) {
+        if (hasCoord(r.lon, r.lat)) continue;
+        items.push({ kind: 'place', icon: I.recent, title: r.label, sub: r.sublabel || '', lon: r.lon, lat: r.lat });
+      }
+    } else {
+      const home = homePlace();
+      if (home) items.push({ kind: 'place', icon: I.home, title: 'Home', sub: home.sublabel || home.label, lon: home.lon, lat: home.lat });
+      else items.push({ kind: 'pick-role', icon: I.home, title: 'Set Home', sub: 'One-tap parking near home', role: 'home' });
+
+      const work = workPlace();
+      if (work) items.push({ kind: 'place', icon: I.work, title: 'Work', sub: work.sublabel || work.label, lon: work.lon, lat: work.lat });
+      else items.push({ kind: 'pick-role', icon: I.work, title: 'Set Work', sub: 'One-tap parking near work', role: 'work' });
+
+      for (const p of savedPlaces.filter((x) => !x.isHome && !x.isWork)) {
+        items.push({ kind: 'place', icon: I.starOn, title: p.label, sub: p.sublabel || '', lon: p.lon, lat: p.lat });
+      }
+      for (const r of loadRecentDestinations().slice(0, 6)) {
+        if (hasCoord(r.lon, r.lat)) continue;
+        items.push({ kind: 'place', icon: I.recent, title: r.label, sub: r.sublabel || '', lon: r.lon, lat: r.lat });
+      }
     }
   } else {
     const merged: SearchSuggestion[] = [...online];
     for (const l of geocoder.searchLocal(q, 6)) {
       if (!merged.some((m) => Math.abs(m.lon - l.lon) < 0.0005 && Math.abs(m.lat - l.lat) < 0.0005)) merged.push(l);
     }
-    for (const m of merged.slice(0, 8)) items.push({ icon: I.pin, title: m.label, sub: m.sublabel || '', lon: m.lon, lat: m.lat });
+    for (const m of merged.slice(0, 8)) items.push({ kind: 'place', icon: I.pin, title: m.label, sub: m.sublabel || '', lon: m.lon, lat: m.lat });
   }
   box.innerHTML =
     items
@@ -916,17 +1011,42 @@ function drawSearchResults(q: string, online: SearchSuggestion[] = []): void {
       )
       .join('') +
     (q.trim() && items.length === 0 ? `<p class="hint">No San Francisco matches for “${esc(q)}”.</p>` : '') +
-    (!q.trim() ? `<p class="hint">Or press and hold anywhere on the map.</p>` : '');
+    (!q.trim()
+      ? `<p class="hint">${
+          pickingPlaceRole
+            ? `Type an address or intersection in SF to save as ${pickingPlaceRole === 'home' ? 'Home' : 'Work'}.`
+            : 'Or press and hold anywhere on the map.'
+        }</p>`
+      : '');
   box.querySelectorAll<HTMLButtonElement>('.list-item').forEach((b) =>
     b.addEventListener('click', () => {
       const it = items[Number(b.dataset.i)];
+      if (it.kind === 'pick-role') {
+        openSearch(it.role);
+        return;
+      }
+      const role = pickingPlaceRole;
+      pickingPlaceRole = null;
       searchQuery = '';
-      setDestination({ label: it.title === 'Home' ? 'Home' : it.title, sublabel: it.sub || undefined, lon: it.lon, lat: it.lat }, true);
+      if (role) {
+        const isHome = role === 'home';
+        const isWork = role === 'work';
+        const label = isHome ? 'Home' : 'Work';
+        const addr = it.title === 'Current location' ? `${it.lat.toFixed(4)}, ${it.lon.toFixed(4)}` : it.title;
+        savedPlaces = upsertSavedPlace({ label, sublabel: addr, lon: it.lon, lat: it.lat, isHome, isWork });
+        const saved = isHome ? homePlace() : workPlace();
+        setDestination({ label, sublabel: addr, lon: it.lon, lat: it.lat, savedId: saved?.id }, true);
+        toast(`Saved as ${label}`);
+      } else {
+        setDestination({ label: it.title, sublabel: it.sub || undefined, lon: it.lon, lat: it.lat }, true);
+      }
     })
   );
 }
 
-function openSearch(): void {
+function openSearch(role: 'home' | 'work' | null = null): void {
+  pickingPlaceRole = role;
+  searchQuery = '';
   view = 'search';
   size = 'full';
   render();
@@ -938,6 +1058,7 @@ function openSearch(): void {
 const restSize = (): Size => (headingUp ? 'mini' : 'peek');
 
 function goHome(): void {
+  pickingPlaceRole = null;
   view = 'home';
   size = restSize();
   selectedId = null;
@@ -1723,13 +1844,21 @@ function openSettings(): void {
     { id: 'light', label: 'Light' },
     { id: 'dark', label: 'Dark' },
   ];
-  const places = savedPlaces
-    .slice()
-    .sort((a, b) => Number(!!b.isHome) - Number(!!a.isHome))
+  const home = homePlace();
+  const work = workPlace();
+  const extras = savedPlaces
+    .filter((p) => !p.isHome && !p.isWork)
     .map(
-      (p) => `<div class="list-item static">${p.isHome ? I.home : I.starOn}<span class="li-main"><span class="li-title">${esc(p.isHome ? 'Home' : p.label)}</span><span class="li-sub">${esc(p.sublabel || '')}</span></span><button class="icon-btn small" data-del="${p.id}" aria-label="Remove ${esc(p.label)}">${I.close}</button></div>`
+      (p) => `<div class="list-item static">${I.starOn}<span class="li-main"><span class="li-title">${esc(p.label)}</span><span class="li-sub">${esc(p.sublabel || '')}</span></span><button class="icon-btn small" data-del="${p.id}" aria-label="Remove ${esc(p.label)}">${I.close}</button></div>`
     )
     .join('');
+  const homeRow = home
+    ? `<div class="list-item static">${I.home}<button class="li-main li-tap" data-set-role="home"><span class="li-title">Home</span><span class="li-sub">${esc(home.sublabel || home.label)}</span></button><button class="icon-btn small" data-del="${home.id}" aria-label="Remove Home">${I.close}</button></div>`
+    : `<button class="list-item" data-set-role="home">${I.home}<span class="li-main"><span class="li-title">Home</span><span class="li-sub">Not set · tap to choose</span></span></button>`;
+  const workRow = work
+    ? `<div class="list-item static">${I.work}<button class="li-main li-tap" data-set-role="work"><span class="li-title">Work</span><span class="li-sub">${esc(work.sublabel || work.label)}</span></button><button class="icon-btn small" data-del="${work.id}" aria-label="Remove Work">${I.close}</button></div>`
+    : `<button class="list-item" data-set-role="work">${I.work}<span class="li-main"><span class="li-title">Work</span><span class="li-sub">Not set · tap to choose</span></span></button>`;
+  const places = `${homeRow}${workRow}${extras}`;
   const builtAt = dataset ? new Date(dataset.meta.scraped_at) : null;
   const byDays = settings.scaleMode === 'days';
   const scaleChips: { n: number; label: string; aria: string; on: boolean }[] = byDays
@@ -1877,9 +2006,17 @@ function openSettings(): void {
         if (demo) stopDemoDrive(true);
         else startDemoDrive();
       });
+      root.querySelectorAll<HTMLButtonElement>('[data-set-role]').forEach((b) =>
+        b.addEventListener('click', () => {
+          const role = b.dataset.setRole as 'home' | 'work';
+          closePicker();
+          openSearch(role);
+        })
+      );
       root.querySelectorAll<HTMLButtonElement>('[data-del]').forEach((b) =>
         b.addEventListener('click', () => {
           savedPlaces = removeSavedPlace(b.dataset.del!);
+          render();
           openSettings();
         })
       );
@@ -1892,21 +2029,29 @@ function openSavePlace(dest: Destination): void {
   openPicker(
     'Save place',
     `<input class="field" id="place-name" type="text" value="${esc(dest.label)}" aria-label="Name" />
-     <div class="picker-actions">
-       <button class="btn btn-soft" id="save-home">${I.home}<span>Save as Home</span></button>
-       <button class="btn btn-ink" id="save-fav">${I.star}<span>Save</span></button>
+     <div class="picker-actions save-roles">
+       <button class="btn btn-soft" id="save-home">${I.home}<span>Home</span></button>
+       <button class="btn btn-soft" id="save-work">${I.work}<span>Work</span></button>
+       <button class="btn btn-ink" id="save-fav">${I.star}<span>Favorite</span></button>
      </div>`,
     (root) => {
       const input = root.querySelector<HTMLInputElement>('#place-name')!;
-      const save = (isHome: boolean) => {
-        const label = input.value.trim() || dest.label;
-        savedPlaces = upsertSavedPlace({ label: isHome ? 'Home' : label, sublabel: dest.label, lon: dest.lon, lat: dest.lat, isHome });
+      const save = (role: 'home' | 'work' | 'fav') => {
+        const isHome = role === 'home';
+        const isWork = role === 'work';
+        const label = isHome ? 'Home' : isWork ? 'Work' : input.value.trim() || dest.label;
+        savedPlaces = upsertSavedPlace({ label, sublabel: dest.label, lon: dest.lon, lat: dest.lat, isHome, isWork });
+        if (isHome || isWork) {
+          const saved = isHome ? homePlace() : workPlace();
+          setDestination({ label, sublabel: dest.label, lon: dest.lon, lat: dest.lat, savedId: saved?.id }, false);
+        }
         closePicker();
         render();
-        toast(isHome ? 'Saved as Home' : `Saved ${label}`);
+        toast(isHome ? 'Saved as Home' : isWork ? 'Saved as Work' : `Saved ${label}`);
       };
-      root.querySelector('#save-home')?.addEventListener('click', () => save(true));
-      root.querySelector('#save-fav')?.addEventListener('click', () => save(false));
+      root.querySelector('#save-home')?.addEventListener('click', () => save('home'));
+      root.querySelector('#save-work')?.addEventListener('click', () => save('work'));
+      root.querySelector('#save-fav')?.addEventListener('click', () => save('fav'));
     }
   );
 }

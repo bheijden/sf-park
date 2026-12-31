@@ -104,6 +104,7 @@ export interface SavedPlace {
   lon: number;
   lat: number;
   isHome?: boolean;
+  isWork?: boolean;
 }
 
 export interface ParkedRecord {

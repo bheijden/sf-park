@@ -111,14 +111,16 @@ export function saveSavedPlaces(places: SavedPlace[]): void {
 export function upsertSavedPlace(place: Omit<SavedPlace, 'id'> & { id?: string }): SavedPlace[] {
   const places = loadSavedPlaces();
   const id = place.id || `pl_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-  const next: SavedPlace = { ...place, id };
-  let updated: SavedPlace[];
-  if (place.isHome) {
-    // Only one Home at a time
-    updated = places.map((p) => (p.isHome ? { ...p, isHome: false } : p));
-  } else {
-    updated = [...places];
-  }
+  const next: SavedPlace = {
+    ...place,
+    id,
+    ...(place.isHome ? { isHome: true, isWork: false } : {}),
+    ...(place.isWork ? { isWork: true, isHome: false } : {}),
+  };
+  let updated = [...places];
+  // Only one Home and only one Work at a time: replacing updates cleanly without leaving stale duplicates.
+  if (next.isHome) updated = updated.filter((p) => !p.isHome && p.id !== id);
+  else if (next.isWork) updated = updated.filter((p) => !p.isWork && p.id !== id);
   const existingIdx = updated.findIndex((p) => p.id === id);
   if (existingIdx >= 0) updated[existingIdx] = next;
   else updated.unshift(next);
